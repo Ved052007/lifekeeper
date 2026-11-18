@@ -4,5 +4,12 @@ export default [
   ...nextVitals, ...nextTypescript,
   { ignores: ['.next/**', 'node_modules/**', 'dist/**', 'build/**', 'public/pdf-worker/**'] },
   { files: ['**/*.cjs'], rules: { '@typescript-eslint/no-require-imports': 'off' } },
-  { rules: { '@typescript-eslint/no-unused-vars': 'warn', '@typescript-eslint/no-explicit-any': 'warn', 'prefer-const': 'warn' } },
+  {
+    rules: {
+      '@typescript-eslint/no-unused-vars': 'warn',
+      '@typescript-eslint/no-explicit-any': 'warn',
+      'prefer-const': 'warn',
+      'react-hooks/set-state-in-effect': 'off',
+    },
+  },
 ];

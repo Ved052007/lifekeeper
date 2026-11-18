@@ -229,7 +229,7 @@ export function LandingPageClient() {
                 <div className="space-y-1">
                   <p className="text-xs font-semibold text-forest">AI Life Synthesis Engine</p>
                   <p className="text-xs text-foreground leading-relaxed">
-                    "You have dental cleanings scheduled for Oct 24th, your homeowners insurance renewal is due in 38 days, and your passport expires in 7 months. Would you like me to prepare the passport renewal checklist?"
+                    &quot;You have dental cleanings scheduled for Oct 24th, your homeowners insurance renewal is due in 38 days, and your passport expires in 7 months. Would you like me to prepare the passport renewal checklist?&quot;
                   </p>
                 </div>
               </div>

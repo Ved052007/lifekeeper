@@ -307,7 +307,7 @@ export function DeleteFolderDialog({
             <DialogTitle className="font-serif text-xl text-warm-ink">Delete Folder</DialogTitle>
           </div>
           <DialogDescription className="text-sm text-warm-ink/80">
-            Are you sure you want to delete <span className="font-semibold text-warm-ink">"{folder?.name}"</span>?
+            Are you sure you want to delete <span className="font-semibold text-warm-ink">&quot;{folder?.name}&quot;</span>?
           </DialogDescription>
         </DialogHeader>
 
