@@ -1,0 +1,222 @@
+@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,100..1000;1,9..40,100..1000&family=DM+Serif+Display:ital@0;1&family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;500;600;700&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* React-PDF styles */
+@import '../styles/react-pdf.css';
+
+/* Image error handling styles */
+.image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100px;
+  border: 1px dashed hsl(var(--border));
+  border-radius: 6px;
+  background-color: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+}
+
+.image-error-placeholder {
+  border: 1px dashed hsl(var(--border));
+  border-radius: 6px;
+  background-color: hsl(var(--muted));
+  padding: 8px;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+/* Lifekeeper Scrollbar Styles */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.4);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.6);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+}
+
+@layer base {
+  :root {
+    /* Lifekeeper Signature Palette */
+    /* Background: #F7F6F2 (warm parchment neutral) */
+    --background: 48 24% 96%;
+    /* Primary Text: #242721 (warm deep charcoal / ebony) */
+    --foreground: 90 8% 14%;
+    /* Surface / Card: #FFFFFF (crisp white) */
+    --card: 0 0% 100%;
+    --card-foreground: 90 8% 14%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 90 8% 14%;
+
+    /* Forest Green: #47634F (Signature Brand Accent) */
+    --primary: 137 17% 33%;
+    --primary-foreground: 0 0% 100%;
+
+    /* Pale Sage: #E8EDE5 (Subtle Tag / Pill / Hover Accent) */
+    --secondary: 98 19% 91%;
+    --secondary-foreground: 90 8% 14%;
+
+    /* Muted Canvas Elements */
+    --muted: 48 15% 93%;
+    /* Secondary Text: #777A72 */
+    --muted-foreground: 83 3% 46%;
+
+    /* Accent */
+    --accent: 98 19% 91%;
+    --accent-foreground: 90 8% 14%;
+
+    /* Forest Accent Explicit */
+    --forest: 137 17% 33%;
+    --forest-foreground: 0 0% 100%;
+
+    /* Pale Sage Explicit */
+    --sage: 98 19% 91%;
+    --sage-foreground: 90 8% 14%;
+
+    /* Terracotta: #B9785C (Warm Secondary Accent / Critical Milestones) */
+    --terracotta: 18 40% 54%;
+    --terracotta-foreground: 0 0% 100%;
+
+    /* Destructive Alert */
+    --destructive: 5 62% 48%;
+    --destructive-foreground: 0 0% 100%;
+
+    /* Border: #E8E6DF (warm hairline boundary) */
+    --border: 47 16% 89%;
+    --input: 47 16% 89%;
+    --ring: 137 17% 33%;
+
+    /* Refined border-radius: 8px base */
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    /* Dark Mode: Deep tactile graphite/charcoal */
+    --background: 80 6% 9%;
+    --foreground: 48 24% 96%;
+    --card: 80 8% 13%;
+    --card-foreground: 48 24% 96%;
+    --popover: 80 8% 13%;
+    --popover-foreground: 48 24% 96%;
+
+    /* Forest Green (accessible on dark background) */
+    --primary: 137 18% 51%;
+    --primary-foreground: 80 6% 9%;
+
+    /* Pale Sage in Dark Mode */
+    --secondary: 107 11% 16%;
+    --secondary-foreground: 48 24% 96%;
+
+    --muted: 80 7% 15%;
+    --muted-foreground: 83 4% 62%;
+
+    --accent: 107 11% 16%;
+    --accent-foreground: 48 24% 96%;
+
+    --forest: 137 18% 51%;
+    --forest-foreground: 80 6% 9%;
+
+    --sage: 107 11% 16%;
+    --sage-foreground: 48 24% 96%;
+
+    --terracotta: 18 54% 63%;
+    --terracotta-foreground: 80 6% 9%;
+
+    --destructive: 5 65% 58%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 80 7% 18%;
+    --input: 80 7% 18%;
+    --ring: 137 18% 51%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    letter-spacing: -0.011em;
+  }
+
+  /* Editorial Typography Scale */
+  h1, .font-editorial {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1 {
+    @apply font-serif text-4xl lg:text-5xl tracking-tight text-foreground font-normal leading-[1.15];
+  }
+  h2 {
+    @apply font-serif text-2xl lg:text-3xl tracking-tight text-foreground font-normal leading-[1.2];
+  }
+  h3 {
+    @apply font-sans text-xl lg:text-2xl font-semibold tracking-tight text-foreground;
+  }
+  h4 {
+    @apply font-sans text-lg font-medium tracking-tight text-foreground;
+  }
+  h5 {
+    @apply font-sans text-base font-medium text-foreground;
+  }
+  h6 {
+    @apply font-sans text-sm font-medium text-muted-foreground uppercase tracking-wider;
+  }
+}
+
+@layer components {
+  /* Editorial card container */
+  .lifekeeper-card {
+    @apply bg-card text-card-foreground rounded-lg border border-border shadow-card transition-all duration-200;
+  }
+
+  .lifekeeper-card:hover {
+    @apply shadow-elevated;
+  }
+
+  /* Subtle hairline section divider */
+  .hairline-divider {
+    @apply border-t border-border/80 my-6;
+  }
+
+  /* Editorial label */
+  .editorial-tag {
+    @apply inline-flex items-center text-xs font-medium tracking-wide uppercase px-2.5 py-0.5 rounded-md bg-secondary text-secondary-foreground border border-border/60;
+  }
+
+  .container {
+    @apply mx-auto max-w-7xl px-4 sm:px-6 lg:px-8;
+  }
+}

@@ -1,0 +1,764 @@
+'use client'
+
+import React, { useState, useEffect, useCallback } from 'react'
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import {
+  ArrowLeft,
+  Download,
+  Edit3,
+  FolderSync,
+  Archive,
+  RotateCcw,
+  Trash2,
+  FileText,
+  FileImage,
+  FileSpreadsheet,
+  File,
+  Calendar,
+  HardDrive,
+  Folder as FolderIcon,
+  Tag as TagIcon,
+  Plus,
+  X,
+  Bell,
+  ShieldCheck,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  Sparkles,
+  Bot,
+  ExternalLink,
+  Layers,
+  Clock,
+  Car,
+  Home,
+  Shield
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
+import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
+import { VaultEditModal } from './vault-edit-modal'
+import { MoveDocumentDialog } from './vault-folder-dialogs'
+import { FolderOption } from './vault-upload-dialog'
+
+interface VaultDocumentDetailProps {
+  documentId: string
+  initialDocument?: any
+}
+
+const CATEGORY_COLORS: Record<string, { label: string; badge: string; icon: string }> = {
+  INSURANCE: { label: 'Insurance', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200', icon: 'shield' },
+  HEALTH_MEDICAL: { label: 'Health & Medical', badge: 'bg-teal-50 text-teal-800 border-teal-200', icon: 'heart' },
+  LEGAL_ESTATE: { label: 'Legal & Estate', badge: 'bg-amber-50 text-amber-800 border-amber-200', icon: 'scale' },
+  TAXES_FINANCE: { label: 'Taxes & Finance', badge: 'bg-blue-50 text-blue-800 border-blue-200', icon: 'dollar' },
+  FAMILY_IDENTITY: { label: 'Family & Identity', badge: 'bg-purple-50 text-purple-800 border-purple-200', icon: 'users' },
+  PROPERTY_VEHICLE: { label: 'Property & Vehicle', badge: 'bg-stone-100 text-stone-800 border-stone-200', icon: 'home' },
+  RECEIPTS_WARRANTIES: { label: 'Warranties & Receipts', badge: 'bg-orange-50 text-orange-800 border-orange-200', icon: 'receipt' },
+  EMPLOYMENT_CAREER: { label: 'Employment', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200', icon: 'briefcase' },
+  OTHER: { label: 'General', badge: 'bg-warm-light text-warm-ink border-warm-border', icon: 'file' },
+}
+
+export function VaultDocumentDetail({ documentId, initialDocument = null }: VaultDocumentDetailProps) {
+  const router = useRouter()
+  const [document, setDocument] = useState<any>(initialDocument)
+  const [folders, setFolders] = useState<FolderOption[]>([])
+  const [isLoading, setIsLoading] = useState(!initialDocument)
+  const [error, setError] = useState<string | null>(null)
+
+  // Interactive inline tag adding
+  const [newTagInput, setNewTagInput] = useState('')
+  const [isAddingTag, setIsAddingTag] = useState(false)
+  const [viewTab, setViewTab] = useState<'preview' | 'sheet'>('sheet')
+
+  // Dialogs
+  const [isEditOpen, setIsEditOpen] = useState(false)
+  const [isMoveOpen, setIsMoveOpen] = useState(false)
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false)
+
+  const loadDocument = useCallback(async () => {
+    if (!documentId || documentId === 'undefined') return
+    setIsLoading(true)
+    setError(null)
+
+    try {
+      const res = await fetch(`/api/v1/documents/${documentId}`)
+      if (!res.ok) {
+        const errorText = await res.text().catch(() => '')
+        console.error('loadDocument failed:', res.status, errorText)
+        if (res.status === 404) throw new Error('Document not found or has been removed')
+        if (res.status === 401) throw new Error('You must be signed in to view this document')
+        throw new Error(`Failed to load document (${res.status}): ${errorText}`)
+      }
+
+      const data = await res.json()
+      setDocument(data.document || data)
+    } catch (err: any) {
+      console.error('Error loading document:', err)
+      setError(err.message || 'Unable to load document details')
+    } finally {
+      setIsLoading(false)
+    }
+  }, [documentId])
+
+  const loadFolders = useCallback(async () => {
+    try {
+      const res = await fetch('/api/v1/folders?flat=true')
+      if (res.ok) {
+        const data = await res.json()
+        setFolders((data.folders || []).map((f: any) => ({ id: f.id, name: f.name, color: f.color })))
+      }
+    } catch (err) {
+      console.warn('Failed to load folders:', err)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (documentId && documentId !== 'undefined') {
+      loadDocument()
+    }
+    loadFolders()
+  }, [documentId, loadDocument, loadFolders])
+
+  // Add tag inline
+  const handleAddInlineTag = async () => {
+    const trimmed = newTagInput.trim().replace(/^#/, '')
+    if (!trimmed || !document) return
+
+    const existingTags = Array.isArray(document.tags) ? document.tags : []
+    if (existingTags.includes(trimmed)) {
+      setNewTagInput('')
+      setIsAddingTag(false)
+      return
+    }
+
+    const updatedTags = [...existingTags, trimmed]
+
+    try {
+      const res = await fetch(`/api/v1/documents/${document.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tags: updatedTags }),
+      })
+
+      if (res.ok) {
+        setDocument((prev: any) => ({ ...prev, tags: updatedTags }))
+        setNewTagInput('')
+        setIsAddingTag(false)
+      }
+    } catch (err) {
+      console.error('Failed to add tag:', err)
+    }
+  }
+
+  // Remove tag inline
+  const handleRemoveInlineTag = async (tagToRemove: string) => {
+    if (!document) return
+    const existingTags = Array.isArray(document.tags) ? document.tags : []
+    const updatedTags = existingTags.filter((t: string) => t !== tagToRemove)
+
+    try {
+      const res = await fetch(`/api/v1/documents/${document.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tags: updatedTags }),
+      })
+
+      if (res.ok) {
+        setDocument((prev: any) => ({ ...prev, tags: updatedTags }))
+      }
+    } catch (err) {
+      console.error('Failed to remove tag:', err)
+    }
+  }
+
+  // Archive / Restore
+  const handleToggleArchive = async () => {
+    if (!document) return
+    const isArchived = document.workflowStatus === 'ARCHIVED' || !!document.deletedAt
+    try {
+      const res = await fetch(`/api/v1/documents/${document.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workflowStatus: isArchived ? 'DRAFT' : 'ARCHIVED',
+          restore: isArchived ? true : undefined,
+        }),
+      })
+
+      if (res.ok) {
+        loadDocument()
+      }
+    } catch (err) {
+      console.error('Failed to toggle archive:', err)
+    }
+  }
+
+  // Delete
+  const handleDeletePermanent = async () => {
+    if (!document) return
+    try {
+      const res = await fetch(`/api/v1/documents/${document.id}?permanent=true`, {
+        method: 'DELETE',
+      })
+      if (res.ok) {
+        router.push('/documents' as any)
+      }
+    } catch (err) {
+      console.error('Failed to delete document:', err)
+    }
+  }
+
+  if (isLoading) {
+    return (
+      <div className="py-24 flex flex-col items-center justify-center space-y-3">
+        <Loader2 className="h-8 w-8 animate-spin text-forest" />
+        <p className="text-sm text-warm-ink/60">Decrypting document details...</p>
+      </div>
+    )
+  }
+
+  if (error || !document) {
+    return (
+      <div className="py-16 text-center">
+        <div className="w-12 h-12 rounded-full bg-rose-50 flex items-center justify-center text-rose-600 mx-auto mb-3">
+          <AlertCircle className="h-6 w-6" />
+        </div>
+        <h2 className="font-serif text-xl font-semibold text-warm-ink mb-1">
+          {error || 'Document Unavailable'}
+        </h2>
+        <p className="text-sm text-warm-ink/70 max-w-sm mx-auto mb-5">
+          The requested document could not be found or you do not have permission to view it.
+        </p>
+        <Button asChild variant="outline" className="border-warm-border text-warm-ink">
+          <Link href={'/documents' as any}>
+            <ArrowLeft className="mr-2 h-4 w-4" />
+            Back to Document Vault
+          </Link>
+        </Button>
+      </div>
+    )
+  }
+
+  const category = CATEGORY_COLORS[document.documentType] || CATEGORY_COLORS.OTHER
+  const isArchived = document.workflowStatus === 'ARCHIVED' || !!document.deletedAt
+  const downloadUrl = `/api/v1/documents/${document.id}/download`
+  const isPdf = document.mimeType?.includes('pdf') || document.name?.toLowerCase().endsWith('.pdf')
+  const isImage =
+    document.mimeType?.includes('image') ||
+    ['.jpg', '.jpeg', '.png'].some((ext) => document.name?.toLowerCase().endsWith(ext))
+
+  const formatFileSize = (bytes: number) => {
+    if (!bytes || bytes === 0) return '0 B'
+    if (bytes < 1024) return `${bytes} B`
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  }
+
+  const formatDate = (iso: string) => {
+    try {
+      const d = new Date(iso)
+      return d.toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+    } catch {
+      return 'Recent'
+    }
+  }
+
+  const reminders = Array.isArray(document.lifeReminders) ? document.lifeReminders : []
+  const asset = document.asset || null
+
+  return (
+    <div className="space-y-6">
+      {/* 1. Header & Actions Bar */}
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-4 border-b border-warm-border">
+        <div className="space-y-1">
+          <div className="flex items-center space-x-2 text-xs text-warm-ink/60 mb-1">
+            <Link href={'/documents' as any} className="hover:text-forest transition-colors flex items-center">
+              <ArrowLeft className="h-3 w-3 mr-1" />
+              Document Vault
+            </Link>
+            {document.folder && (
+              <>
+                <span>/</span>
+                <span className="flex items-center text-warm-ink/80">
+                  <FolderIcon className="h-3 w-3 mr-1 text-forest" />
+                  {document.folder.name}
+                </span>
+              </>
+            )}
+            <span>/</span>
+            <span className="text-warm-ink font-medium truncate max-w-[200px]">{document.name}</span>
+          </div>
+
+          <div className="flex items-center space-x-3">
+            <h1 className="font-serif text-2xl sm:text-3xl font-bold text-warm-ink tracking-tight truncate max-w-xl">
+              {document.name}
+            </h1>
+            <span className={`px-2.5 py-0.5 text-xs font-medium rounded-md border ${category.badge}`}>
+              {category.label}
+            </span>
+            {isArchived && (
+              <span className="px-2 py-0.5 text-xs font-semibold uppercase tracking-wider rounded bg-stone-200 text-stone-700">
+                Archived
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild variant="outline" size="sm" className="border-warm-border text-warm-ink hover:bg-warm-light">
+            <a href={downloadUrl} target="_blank" rel="noopener noreferrer" download>
+              <Download className="mr-1.5 h-3.5 w-3.5 text-forest" />
+              Download File
+            </a>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsEditOpen(true)}
+            className="border-warm-border text-warm-ink hover:bg-warm-light"
+          >
+            <Edit3 className="mr-1.5 h-3.5 w-3.5" />
+            Edit Details
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setIsMoveOpen(true)}
+            className="border-warm-border text-warm-ink hover:bg-warm-light"
+          >
+            <FolderSync className="mr-1.5 h-3.5 w-3.5" />
+            Move
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleToggleArchive}
+            className="border-warm-border text-warm-ink hover:bg-warm-light"
+          >
+            {isArchived ? (
+              <>
+                <RotateCcw className="mr-1.5 h-3.5 w-3.5 text-forest" />
+                Restore
+              </>
+            ) : (
+              <>
+                <Archive className="mr-1.5 h-3.5 w-3.5 text-warm-ink/70" />
+                Archive
+              </>
+            )}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setIsDeleteOpen(true)}
+            className="text-rose-600 hover:text-rose-700 hover:bg-rose-50"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+
+          <Button asChild size="sm" className="bg-forest text-warm-white hover:bg-forest/90">
+            <Link href={`/assistant?docId=${document.id}` as any}>
+              <Bot className="mr-1.5 h-3.5 w-3.5" />
+              Ask Lifekeeper AI
+            </Link>
+          </Button>
+        </div>
+      </div>
+
+      {/* 2. Main Detail Split Layout */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: File Previewer & Extracted Content (7 cols) */}
+        <div className="lg:col-span-7 space-y-6">
+          {/* Viewer Container */}
+          <div className="bg-white border border-warm-border rounded-2xl overflow-hidden shadow-sm">
+            <div className="p-3.5 bg-warm-light/50 border-b border-warm-border flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <span className="text-xs font-medium text-warm-ink/80 flex items-center space-x-1.5 mr-2">
+                  <FileText className="h-4 w-4 text-forest" />
+                  <span>Document View</span>
+                </span>
+                <div className="flex items-center rounded-lg border border-warm-border bg-white p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setViewTab('sheet')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      viewTab === 'sheet'
+                        ? 'bg-forest text-warm-white font-medium shadow-xs'
+                        : 'text-warm-ink/70 hover:text-warm-ink'
+                    }`}
+                  >
+                    Structured Document
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewTab('preview')}
+                    className={`px-2.5 py-1 rounded-md transition-colors ${
+                      viewTab === 'preview'
+                        ? 'bg-forest text-warm-white font-medium shadow-xs'
+                        : 'text-warm-ink/70 hover:text-warm-ink'
+                    }`}
+                  >
+                    {isPdf ? 'Embedded PDF' : isImage ? 'Image Viewer' : 'Raw File'}
+                  </button>
+                </div>
+              </div>
+
+              <a
+                href={downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs text-forest hover:underline flex items-center space-x-1"
+              >
+                <span>Download / Open</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            </div>
+
+            <div className="p-5 bg-warm-light/20 flex items-center justify-center min-h-[460px]">
+              {viewTab === 'sheet' ? (
+                <div className="w-full bg-white border border-warm-border rounded-xl p-6 sm:p-8 shadow-sm space-y-5">
+                  <div className="border-b border-warm-border/80 pb-4 flex items-start justify-between">
+                    <div>
+                      <span className={`inline-block px-2.5 py-0.5 text-[11px] font-medium rounded-md border mb-2 ${category.badge}`}>
+                        {category.label}
+                      </span>
+                      <h2 className="font-serif text-xl sm:text-2xl font-bold text-warm-ink">{document.name}</h2>
+                      <p className="text-xs text-warm-ink/60 mt-1">
+                        Encrypted Record • Added on {formatDate(document.createdAt || document.uploadDate)} • {formatFileSize(document.size)}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-sage/30 text-forest shrink-0">
+                      <ShieldCheck className="h-6 w-6" />
+                    </div>
+                  </div>
+
+                  {document.extractedText ? (
+                    <div className="font-mono text-xs leading-relaxed text-warm-ink/90 whitespace-pre-wrap bg-warm-light/40 p-5 rounded-xl border border-warm-border/60">
+                      {document.extractedText}
+                    </div>
+                  ) : document.description ? (
+                    <div className="text-sm text-warm-ink/80 leading-relaxed bg-warm-light/30 p-4 rounded-xl border border-warm-border">
+                      {document.description}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-warm-ink/50 italic py-4 text-center">
+                      No document text or metadata preview available.
+                    </p>
+                  )}
+                </div>
+              ) : isPdf ? (
+                <iframe
+                  src={`${downloadUrl}#toolbar=0`}
+                  title={document.name}
+                  className="w-full h-[580px] rounded-lg border border-warm-border shadow-inner bg-white"
+                />
+              ) : isImage ? (
+                <div className="relative max-h-[580px] overflow-auto flex items-center justify-center p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={downloadUrl}
+                    alt={document.name}
+                    className="max-h-[540px] max-w-full rounded-lg object-contain shadow-md border border-warm-border"
+                  />
+                </div>
+              ) : (
+                <div className="text-center p-8">
+                  <div className="w-16 h-16 rounded-2xl bg-sage/40 flex items-center justify-center text-forest mx-auto mb-3">
+                    <File className="h-8 w-8" />
+                  </div>
+                  <h4 className="font-serif text-lg font-semibold text-warm-ink mb-1">{document.name}</h4>
+                  <p className="text-xs text-warm-ink/60 mb-4">
+                    Preview not directly embeddable for this format ({document.mimeType}).
+                  </p>
+                  <Button asChild size="sm" className="bg-forest text-warm-white hover:bg-forest/90">
+                    <a href={downloadUrl} target="_blank" rel="noopener noreferrer" download>
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                      Download to View
+                    </a>
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Extracted Content & Summary Tabs */}
+          <div className="bg-white border border-warm-border rounded-2xl p-5 shadow-sm">
+            <Tabs defaultValue="summary" className="w-full">
+              <TabsList className="bg-warm-light/60 p-1 border border-warm-border rounded-xl">
+                <TabsTrigger value="summary" className="text-xs">
+                  Summary & Key Info
+                </TabsTrigger>
+                <TabsTrigger value="text" className="text-xs">
+                  Extracted Text
+                </TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="summary" className="mt-4 text-sm text-warm-ink/80 space-y-3">
+                {document.summary ? (
+                  <div className="p-4 rounded-xl bg-warm-light/40 border border-warm-border/60">
+                    <p className="leading-relaxed">{document.summary}</p>
+                  </div>
+                ) : document.description ? (
+                  <div className="p-4 rounded-xl bg-warm-light/40 border border-warm-border/60">
+                    <p className="leading-relaxed">{document.description}</p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-warm-ink/50 italic py-2">
+                    No summary generated yet. Click &quot;Ask Lifekeeper AI&quot; to inspect this document.
+                  </p>
+                )}
+              </TabsContent>
+
+              <TabsContent value="text" className="mt-4">
+                {document.extractedText ? (
+                  <div className="p-4 rounded-xl bg-warm-light/30 border border-warm-border/60 max-h-72 overflow-y-auto font-mono text-xs text-warm-ink/80 whitespace-pre-wrap leading-relaxed">
+                    {document.extractedText}
+                  </div>
+                ) : (
+                  <p className="text-xs text-warm-ink/50 italic py-2">
+                    No plain text was extracted from this file.
+                  </p>
+                )}
+              </TabsContent>
+            </Tabs>
+          </div>
+        </div>
+
+        {/* Right Column: Metadata, Tags, & Related Records (5 cols) */}
+        <div className="lg:col-span-5 space-y-6">
+          {/* Card A: Document Metadata */}
+          <div className="bg-white border border-warm-border rounded-2xl p-5 shadow-sm space-y-4">
+            <h3 className="font-serif text-base font-semibold text-warm-ink flex items-center space-x-2 pb-2 border-b border-warm-border">
+              <ShieldCheck className="h-4 w-4 text-forest" />
+              <span>Document Overview</span>
+            </h3>
+
+            <dl className="grid grid-cols-2 gap-3 text-xs">
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">Category</dt>
+                <dd className="font-medium text-warm-ink">{category.label}</dd>
+              </div>
+
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">Folder</dt>
+                <dd className="font-medium text-warm-ink flex items-center space-x-1">
+                  <FolderIcon className="h-3 w-3 text-forest" />
+                  <span>{document.folder ? document.folder.name : 'Vault Root'}</span>
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">File Size</dt>
+                <dd className="font-mono text-warm-ink">{formatFileSize(document.size)}</dd>
+              </div>
+
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">MIME Type</dt>
+                <dd className="font-mono text-warm-ink/80 truncate" title={document.mimeType}>
+                  {document.mimeType || 'unknown'}
+                </dd>
+              </div>
+
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">Date Added</dt>
+                <dd className="text-warm-ink">{formatDate(document.createdAt || document.uploadDate)}</dd>
+              </div>
+
+              <div>
+                <dt className="text-warm-ink/60 mb-0.5">Security Level</dt>
+                <dd className="text-warm-ink capitalize">{document.securityClassification?.toLowerCase() || 'Private'}</dd>
+              </div>
+            </dl>
+          </div>
+
+          {/* Card B: Tags Management */}
+          <div className="bg-white border border-warm-border rounded-2xl p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between pb-2 border-b border-warm-border">
+              <h3 className="font-serif text-base font-semibold text-warm-ink flex items-center space-x-2">
+                <TagIcon className="h-4 w-4 text-terracotta" />
+                <span>Tags</span>
+              </h3>
+              {!isAddingTag && (
+                <button
+                  type="button"
+                  onClick={() => setIsAddingTag(true)}
+                  className="text-xs text-forest hover:underline flex items-center space-x-1"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Add Tag</span>
+                </button>
+              )}
+            </div>
+
+            {/* Inline Add Tag input */}
+            {isAddingTag && (
+              <div className="flex items-center space-x-2 pt-1">
+                <Input
+                  placeholder="New tag..."
+                  value={newTagInput}
+                  onChange={(e) => setNewTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleAddInlineTag()
+                    }
+                  }}
+                  autoFocus
+                  className="text-xs h-8 bg-white border-warm-border"
+                />
+                <Button size="sm" onClick={handleAddInlineTag} className="h-8 bg-forest text-warm-white text-xs">
+                  Save
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setNewTagInput('')
+                    setIsAddingTag(false)
+                  }}
+                  className="h-8 text-xs text-warm-ink/70"
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              {document.tags && document.tags.length > 0 ? (
+                document.tags.map((tag: string) => (
+                  <Badge
+                    key={tag}
+                    variant="outline"
+                    className="bg-sage/40 text-forest border-sage px-2 py-0.5 text-xs flex items-center space-x-1 font-mono"
+                  >
+                    <span>#{tag}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveInlineTag(tag)}
+                      className="hover:text-terracotta transition-colors ml-1"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </Badge>
+                ))
+              ) : (
+                <p className="text-xs text-warm-ink/50 italic">No tags assigned yet.</p>
+              )}
+            </div>
+          </div>
+
+          {/* Card C: Related Records Section */}
+          <div className="bg-white border border-warm-border rounded-2xl p-5 shadow-sm space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-warm-border">
+              <h3 className="font-serif text-base font-semibold text-warm-ink flex items-center space-x-2">
+                <Layers className="h-4 w-4 text-forest" />
+                <span>Related Records</span>
+              </h3>
+              <Button asChild variant="ghost" size="sm" className="text-xs text-forest hover:bg-sage/20 p-1 h-auto">
+                <Link href={`/reminders?documentId=${document.id}` as any}>
+                  <Plus className="h-3 w-3 mr-1" />
+                  Add Reminder
+                </Link>
+              </Button>
+            </div>
+
+            {/* Linked Asset */}
+            {asset ? (
+              <div className="p-3 rounded-xl bg-warm-light/40 border border-warm-border flex items-center justify-between">
+                <div className="flex items-center space-x-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-sage/50 flex items-center justify-center text-forest">
+                    {asset.category === 'PROPERTY' ? <Home className="h-4 w-4" /> : <Car className="h-4 w-4" />}
+                  </div>
+                  <div>
+                    <h5 className="text-xs font-semibold text-warm-ink">{asset.name}</h5>
+                    <p className="text-[11px] text-warm-ink/60">{asset.category}</p>
+                  </div>
+                </div>
+                {asset.estimatedValue && (
+                  <span className="text-xs font-mono font-medium text-warm-ink">
+                    ${asset.estimatedValue.toLocaleString()}
+                  </span>
+                )}
+              </div>
+            ) : null}
+
+            {/* Linked Reminders */}
+            {reminders.length > 0 ? (
+              <div className="space-y-2">
+                {reminders.map((r: any) => (
+                  <div
+                    key={r.id}
+                    className="p-3 rounded-xl bg-warm-light/40 border border-warm-border flex items-center justify-between"
+                  >
+                    <div className="flex items-center space-x-2.5">
+                      <div className="w-8 h-8 rounded-lg bg-amber-50 flex items-center justify-center text-amber-700">
+                        <Bell className="h-4 w-4" />
+                      </div>
+                      <div>
+                        <h5 className="text-xs font-semibold text-warm-ink">{r.title}</h5>
+                        <p className="text-[11px] text-warm-ink/60">
+                          Due: {new Date(r.dueDate).toLocaleDateString()}
+                        </p>
+                      </div>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] bg-white border-warm-border">
+                      {r.status}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            ) : !asset ? (
+              <p className="text-xs text-warm-ink/50 italic py-1">
+                No reminders or assets are linked to this document yet. You can create a reminder for renewal or link a property.
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </div>
+
+      {/* Dialog Modals */}
+      <VaultEditModal
+        isOpen={isEditOpen}
+        onClose={() => setIsEditOpen(false)}
+        document={document}
+        onSuccess={() => {
+          loadDocument()
+        }}
+      />
+
+      <MoveDocumentDialog
+        isOpen={isMoveOpen}
+        onClose={() => setIsMoveOpen(false)}
+        document={document}
+        folders={folders}
+        onSuccess={() => {
+          loadDocument()
+        }}
+      />
+
+      <ConfirmationDialog
+        open={isDeleteOpen}
+        onOpenChange={(open) => !open && setIsDeleteOpen(false)}
+        onConfirm={handleDeletePermanent}
+        title="Permanently Delete Document?"
+        description={`This will permanently remove "${document.name}" and delete the file from storage. This action cannot be reversed.`}
+        confirmLabel="Delete Document"
+        variant="destructive"
+      />
+    </div>
+  )
+}
