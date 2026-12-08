@@ -291,10 +291,6 @@ export function FloatingChat() {
         context.title = 'API Documentation'
         context.description = 'API endpoints and integration guides'
         break
-      case pathname.startsWith('/components-showcase'):
-        context.title = 'Components Showcase'
-        context.description = 'UI component library and examples'
-        break
       case /^\/documents\/[^/]+$/.test(pathname):
         context.title = 'Document Details'
         context.description = 'Individual document view and analysis'

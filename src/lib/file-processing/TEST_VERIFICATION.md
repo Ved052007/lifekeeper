@@ -1,5 +1,7 @@
 # File Processing Test Verification
 
+> Historical record. The old adapter and its standalone test runner were retired in Phase 2. For current usage and verification, see [File processing](README.md).
+
 ## Overview
 
 The file processing system has been successfully implemented and tested. This document provides verification commands and test results.

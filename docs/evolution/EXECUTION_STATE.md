@@ -131,3 +131,22 @@ Machine evidence lives under `.cache/evolution/phase-one-input-evidence` and `.c
 - **A10 and A03.** Retain inherited TypeScript and source Jest failures for Phase 2 and the retrieval quality work for Phase 4.
 
 **Resume after authorization.** Recheck the candidate and current overlays, then start Phase 2 with the release and hosted evidence gates carried forward.
+
+## Implementation Phase 2
+
+**PASSED for the scoped cleanup and local verification. Production release remains BLOCKED.** [Removal and compatibility decisions](PHASE_TWO.md). Started from `e96792e` plus the working overlays. Retired the fake procurement response, disconnected editor, old document screens, public design showcase and orphaned file-processing adapters. Unavailable media generation now returns 503. Preserved existing URLs for retired routes, legacy document data and readers, the retained provider path, and all data schemas. Default Jest now discovers both `tests/` and `src/`. The build configuration dropped obsolete exclusions without adding any.
+
+| Command or check | Observed outcome |
+| --- | --- |
+| `node scripts/evolution/phase-zero-snapshot.mjs phase-two-input` and `phase-two-final` | Both succeeded. The runner's new test helper was explicitly copied into the candidate and hashed. Prior staged and unstaged work was captured as input without resetting it. |
+| `npm ci --ignore-scripts --no-audit --no-fund --offline` with the existing isolated npm cache | Passed for both the input and final working lock. Regenerated lock validation also passed with `npm ci --dry-run` for the checkpoint lock and `bun install --lockfile-only --frozen-lockfile --ignore-scripts --offline`. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-two-input prepare` | Prisma download was initially blocked. The approved retry generated Prisma 6.19.3 and Next route types. The candidate likewise required approval to finish engine/checksum access. |
+| `node scripts/evolution/phase-zero-gates.mjs <snapshot> build` | Both input and final passed and generated 157 static pages. An initial input build hit a Windows Prisma file lock during the browser run. Repeating after that process closed succeeded. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-two-final checks` | Build TypeScript, lint, 442 Jest tests, 23 Node regressions, 15 migrations and the separate 189-test source suite passed. Lint had zero errors and 2,252 warnings. Full-tree TypeScript still returned exit 2 with 465 diagnostics, down from 1,284. The aggregate checks command returned exit 1. |
+| `node scripts/evolution/phase-zero-policy-run.mjs phase-two-input --phase-two-baseline` and `phase-two-final --phase-two` | Both exited 0. The real routes used loopback PostgreSQL via PGlite, Inngest Dev Server, Chromium and synthetic Clerk identities. Six Phase 0 workflow groups and five Phase 1 authorization groups passed on both runs. The old authored document retained section JSON, an exact authorized text download and a foreign denial. Chromium showed the same legacy preview before and after, and checked reflow at 320, 390, 768 and 1440 px. The final run confirmed private HTTP 410s for both procurement endpoints and the showcase redirect. |
+| `node scripts/evolution/phase-zero-standalone.mjs phase-two-final` | Exit 0. Landing, static JS, web manifest and database health responded. Protected page redirect and API denials passed. Bundled OCR recognized the exact synthetic premium. |
+| `npm audit --omit=dev --audit-level=high --json --fetch-retries=0` | Registry exit 1. Zero critical, 12 high, 16 moderate and three low. The high findings still block release. |
+
+Raw evidence remains under the isolated `.cache/evolution/phase-two-*-evidence` directories. Hosted traffic to retired endpoints, real media-provider generation, and production and backup checks listed in Phase 1 remain unverified. Keep the inherited full-tree diagnostics visible. They cluster in shared AI test utilities, audit examples and validation, and other retained modules. No changes to stored data or queue event names.
+
+**Resume after authorization.** Start Phase 3 from the checkpoint and current working overlays. Unify capture paths and make dispatch durable. Replay the protected policy flow, Phase 1 controls, legacy document and retirement checks, and both configured test roots. Keep dependency, hosted and whole-tree TypeScript gaps open until verified.

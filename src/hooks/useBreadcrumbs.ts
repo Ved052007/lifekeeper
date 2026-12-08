@@ -19,7 +19,6 @@ const defaultConfig: BreadcrumbConfig = {
   '/dashboard': { label: 'Dashboard', parent: '/' },
   '/profile': { label: 'Company Profile', parent: '/dashboard' },
   '/opportunities': { label: 'Opportunities', parent: '/dashboard' },
-  '/components-showcase': { label: 'Components', parent: '/dashboard' },
   '/billing': { label: 'Billing', parent: '/dashboard' },
 }
 

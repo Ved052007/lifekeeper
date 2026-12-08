@@ -1,5 +1,7 @@
 # Hybrid File Processing Implementation - COMPLETE ✅
 
+> Historical record. The old adapter and its standalone test runner were retired in Phase 2. For current usage and verification, see [File processing](README.md).
+
 ## Overview
 
 Implemented a **hybrid file processing system** that combines the best of both server-side and client-side processing:

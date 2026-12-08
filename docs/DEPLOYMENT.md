@@ -103,6 +103,10 @@ These endpoints fail closed when their corresponding secret is absent.
 
 ---
 
+## Retired procurement endpoints
+
+Authenticated requests to `GET /api/v1/matches/cached` now return HTTP 410 with code `FEATURE_RETIRED`. The SAM.gov sync endpoint returns the same status for workspace owners and admins on GET and POST. Anonymous requests still return 401, and ordinary members still receive 403 from the sync endpoint. Remove scheduled requests and upstream integrations for these paths. The responses are private and non-cacheable. There is no replacement procurement endpoint.
+
 ## 6. Build, Verification & Production Deployment
 
 Run the project checks from the locked dependencies. CI currently uses Node.js 24.

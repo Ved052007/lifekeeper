@@ -374,51 +374,10 @@ export async function POST(request: NextRequest) {
     });
 
     if (!imageRouterAdapter) {
-      // Always return demo image when ImageRouter is not available
-      console.log('❌ ImageRouter adapter not available, returning demo image');
-
-      // Generate a safe XML-escaped demo SVG with the user's prompt
-      const escapeXml = (s: string) =>
-        s
-          .replace(/&/g, '&amp;')
-          .replace(/</g, '&lt;')
-          .replace(/>/g, '&gt;')
-          .replace(/"/g, '&quot;')
-          .replace(/'/g, '&#39;');
-      const safePromptPreview = escapeXml(
-        `${requestData.prompt.slice(0, 50)}${requestData.prompt.length > 50 ? '...' : ''}`
+      return NextResponse.json(
+        { success: false, error: 'Media generation provider unavailable' },
+        { status: 503 },
       );
-      const demoSvg = `<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
-<rect width="1024" height="1024" fill="#6366f1"/>
-<text x="512" y="400" text-anchor="middle" fill="white" font-size="48" font-family="Arial, sans-serif">Demo Image</text>
-<text x="512" y="460" text-anchor="middle" fill="white" font-size="24" font-family="Arial, sans-serif">${safePromptPreview}</text>
-<text x="512" y="520" text-anchor="middle" fill="white" font-size="18" font-family="Arial, sans-serif">(ImageRouter API key not configured)</text>
-</svg>`;
-
-      const base64Svg = Buffer.from(demoSvg).toString('base64');
-
-      return NextResponse.json({
-        success: true,
-        data: {
-          results: [{
-            url: `data:image/svg+xml;base64,${base64Svg}`,
-            type: 'image',
-            mimeType: 'image/svg+xml'
-          }],
-          model: 'demo',
-          usage: { cost: 0 },
-          metadata: {
-            provider: 'demo',
-            requestId: `demo-${Date.now()}`,
-            generatedAt: new Date().toISOString(),
-            processingTime: 100,
-            revisedPrompt: requestData.prompt,
-            note: 'This is a demo image. Configure IMAGEROUTER_API_KEY for real image generation.'
-          }
-        },
-        estimatedCost: 0,
-        actualCost: 0
-      });
     }
 
     // Build unified request with model validation

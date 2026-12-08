@@ -34,3 +34,15 @@ test('provider failures never return a generated demo image', async () => {
   expect(await result.json()).toMatchObject({ success: false });
   expect(generateMedia).toHaveBeenCalledWith(expect.objectContaining({ model: undefined, metadata: expect.objectContaining({ organizationId: 'tenant-a', userId: 'user-a' }) }));
 });
+test('an unconfigured provider returns unavailable without generated fixture data', async () => {
+  jest.mocked(getAuth).mockReturnValue({ userId: 'clerk-a' } as ReturnType<typeof getAuth>);
+  jest.mocked(AIServiceManager.getInstance).mockReturnValue({
+    initialize: jest.fn(),
+    getProvider: jest.fn().mockReturnValue(undefined),
+    getImageRouterStatus: jest.fn(),
+  } as unknown as AIServiceManager);
+  const response = await POST(request());
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ success: false, error: 'Media generation provider unavailable' });
+  expect(generateMedia).not.toHaveBeenCalled();
+});

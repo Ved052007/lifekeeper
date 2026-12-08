@@ -1,7 +1,7 @@
 const nextJest = require('next/jest');
 const createConfig = nextJest({ dir: './' })({
   testEnvironment: 'node',
-  roots: ['<rootDir>/tests'],
+  roots: ['<rootDir>/tests', '<rootDir>/src'],
   testMatch: ['**/*.test.ts', '**/*.test.tsx'],
   testPathIgnorePatterns: ['/node_modules/', '/.next/', '/tests/regression/'],
   modulePathIgnorePatterns: ['<rootDir>/.next/'],

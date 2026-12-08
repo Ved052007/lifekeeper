@@ -479,12 +479,6 @@ export function BadgeNotificationProvider({ children }: { children: React.ReactN
   // Load notifications on mount and when user signs in
   useEffect(() => {
     if (isLoaded && isSignedIn && isPageVisible) {
-      // Skip notifications on showcase/demo pages to prevent unnecessary API calls
-      if (typeof window !== 'undefined' && window.location.pathname.includes('/components-showcase')) {
-        console.log('Skipping badge notifications on showcase page')
-        return
-      }
-      
       // Skip notifications during development on AI-related pages
       if (typeof window !== 'undefined' && window.location.pathname.includes('/chat')) {
         console.log('Skipping badge notifications on chat page during development')
@@ -501,11 +495,6 @@ export function BadgeNotificationProvider({ children }: { children: React.ReactN
   // Reduced polling frequency with page visibility check
   useEffect(() => {
     if (!isLoaded || !isSignedIn || !isPageVisible) return
-    
-    // Skip polling on showcase pages
-    if (typeof window !== 'undefined' && window.location.pathname.includes('/components-showcase')) {
-      return
-    }
     
     // Skip polling on chat pages during development
     if (typeof window !== 'undefined' && window.location.pathname.includes('/chat')) {

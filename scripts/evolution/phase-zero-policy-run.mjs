@@ -7,6 +7,7 @@ import { localDatabase, seedDatabase } from './phase-zero-db.mjs';
 import { fixtureEnvironment, fixtureIds, identityHeader, launch, localPort, replaceFixtureFile, snapshot, stop, until, waitForHTTP } from './phase-zero-local.mjs';
 import { replayPolicy, requests } from './phase-zero-policy.mjs';
 import { replayPhaseOne } from './phase-one-acceptance.mjs';
+import { readLegacyDocument, replayRetiredRoutes } from './phase-two-acceptance.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
@@ -112,10 +113,15 @@ try {
     assert.ok(queue.pid && queue.exitCode === null, 'Inngest process exited');
     return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
   });
-  const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId }));
   const request = requests(origin, nonce);
+  const phase = process.argv[3];
+  const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline';
+  const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
+  const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
   await replayPolicy({ require: context.require, request, database, report: runReport, browser });
-  if (process.argv[3] === '--phase-one') runReport.phaseOne = await replayPhaseOne({ request, database });
+  if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
+  if (phase === '--phase-two') await replayRetiredRoutes(request);
+  if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes: phase === '--phase-two' };
   if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {
   runReport.failure = error.message;

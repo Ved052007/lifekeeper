@@ -285,14 +285,10 @@ export function LandingPageClient() {
                 <ArrowRight className="size-4" aria-hidden="true" />
               </Link>
             </Button>
-            <Button asChild variant="outline" size="lg" className="h-11 px-6">
-              <Link href="/components-showcase">Design System</Link>
-            </Button>
           </div>
           <div className="pt-8 border-t border-border/60 text-xs text-muted-foreground flex flex-col sm:flex-row items-center justify-between gap-4">
             <p>© 2026 Lifekeeper. All rights reserved. Your life, organized and understood.</p>
             <div className="flex gap-5">
-              <Link href={"/components-showcase" as any} className="hover:text-foreground transition-colors">Design Foundation</Link>
               <a href="#security" className="hover:text-foreground transition-colors">Security</a>
               <a href="#domains" className="hover:text-foreground transition-colors">Domains</a>
             </div>

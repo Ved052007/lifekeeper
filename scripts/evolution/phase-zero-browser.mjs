@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureEnvironment, identityHeader, launch, stop, until } from './phase-zero-local.mjs';
 
-export async function browserReplay({ executable, output, origin, nonce, documentId }) {
+export async function browserReplay({ executable, output, origin, nonce, documentId, legacy }) {
   const profile = path.join(output, `chromium-${process.pid}`);
   const child = launch(executable, ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run',
     '--disable-background-networking', '--disable-extensions', '--remote-debugging-address=127.0.0.1',
@@ -101,6 +101,15 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       assert.ok(!alert, alert);
       return evaluate("document.body.textContent.includes('Saved to version history')");
     }, 20000);
+    if (legacy) {
+      await command('Page.navigate', { url: `${origin}/documents/${legacy.id}` });
+      const preview = "Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === 'File Preview')";
+      await until('legacy text preview', async () => {
+        await evaluate(`(${preview})?.click()`);
+        return evaluate(`Array.from(document.querySelectorAll('pre')).some(node => node.offsetHeight > 0 && node.textContent.includes(${JSON.stringify(legacy.text)}))`);
+      });
+      await photos('legacy-document');
+    }
     assert.deepEqual(errors, [], 'Uncaught browser exceptions');
     return { browser: (await (await fetch(`${debuggerOrigin}/json/version`)).json()).Browser, keyboard: ['Tab', 'Shift+Tab', 'Enter', 'Space'], screenshots };
   } finally {

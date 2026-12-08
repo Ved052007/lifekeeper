@@ -332,7 +332,7 @@ describe('AIServiceManager Unit Tests', () => {
 
       expect(mockRegistry.register).toHaveBeenCalledWith('openai', expect.any(Object), {
         enabled: true,
-        priority: 9,
+        priority: 8,
         maxConcurrentRequests: 50,
         healthCheckInterval: 60000
       });
@@ -362,7 +362,7 @@ describe('AIServiceManager Unit Tests', () => {
 
       expect(mockRegistry.register).toHaveBeenCalledWith('anthropic', expect.any(Object), {
         enabled: true,
-        priority: 8,
+        priority: 7,
         maxConcurrentRequests: 50,
         healthCheckInterval: 60000
       });

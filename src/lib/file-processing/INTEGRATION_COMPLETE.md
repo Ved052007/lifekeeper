@@ -1,5 +1,7 @@
 # File Processing Chat Integration - COMPLETE ✅
 
+> Historical record. The old adapter and its standalone test runner were retired in Phase 2. For current usage and verification, see [File processing](README.md).
+
 ## Implementation Summary
 
 The file processing system has been successfully integrated with the Lifekeeper chat system. Files uploaded in chat are now processed in-memory for enhanced AI comprehension and significant token savings.

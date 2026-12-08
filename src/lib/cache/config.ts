@@ -18,7 +18,6 @@ export const cacheConfig = {
     user: 'user:',
     org: 'org:',
     doc: 'doc:',
-    match: 'match:',
     ai: 'ai:',
   },
 }
