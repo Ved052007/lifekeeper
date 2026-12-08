@@ -49,6 +49,7 @@ export interface PendingConfirmation {
   payload: Record<string, any>;
   status: 'pending' | 'confirmed' | 'cancelled';
   createdAt: string;
+  expiresAt?: string;
 }
 
 export interface AssistantMessage {
@@ -98,27 +99,4 @@ export interface SuggestReminderArgs {
   notes?: string;
   relatedRecordType?: RecordType;
   relatedRecordId?: string;
-}
-
-export interface CreateReminderArgs {
-  title: string;
-  dueDate: string;
-  category?: string;
-  priority?: string;
-  notes?: string;
-  documentId?: string;
-  subscriptionId?: string;
-  billId?: string;
-  warrantyId?: string;
-  assetId?: string;
-  confirmed?: boolean;
-  confirmationId?: string;
-}
-
-export interface UpdateRecordArgs {
-  recordType: RecordType;
-  id: string;
-  updates: Record<string, any>;
-  confirmed?: boolean;
-  confirmationId?: string;
 }

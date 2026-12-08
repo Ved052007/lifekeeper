@@ -195,25 +195,33 @@ export async function createSubscription(
   });
 }
 
+type RecordUpdateOptions = { db?: Prisma.TransactionClient; expectedUpdatedAt?: Date };
+
+function recordUpdateWhere(organizationId: string, id: string, expectedUpdatedAt?: Date) {
+  return { id, organizationId, updatedAt: expectedUpdatedAt };
+}
+
 export async function updateSubscription(
   organizationId: string,
   id: string,
-  data: z.infer<typeof UpdateSubscriptionSchema>
+  data: z.infer<typeof UpdateSubscriptionSchema>,
+  { db = prisma, expectedUpdatedAt }: RecordUpdateOptions = {}
 ) {
-  const existing = await prisma.personalSubscription.findFirst({
-    where: { id, organizationId },
+  const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
+  const existing = await db.personalSubscription.findFirst({
+    where,
     select: { id: true },
   });
   if (!existing) return null;
 
   let docsRelation: any = undefined;
   if (data.documentIds !== undefined) {
-    const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds);
+    const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds, db);
     docsRelation = { set: validDocIds.map((docId) => ({ id: docId })) };
   }
 
-  return prisma.personalSubscription.update({
-    where: { id },
+  return db.personalSubscription.update({
+    where,
     data: {
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.provider !== undefined ? { provider: data.provider } : {}),
@@ -339,17 +347,19 @@ export async function createBill(
 export async function updateBill(
   organizationId: string,
   id: string,
-  data: z.infer<typeof UpdateBillSchema>
+  data: z.infer<typeof UpdateBillSchema>,
+  { db = prisma, expectedUpdatedAt }: RecordUpdateOptions = {}
 ) {
-  const existing = await prisma.personalBill.findFirst({
-    where: { id, organizationId },
+  const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
+  const existing = await db.personalBill.findFirst({
+    where,
     select: { id: true, paidAt: true },
   });
   if (!existing) return null;
 
   let docsRelation: any = undefined;
   if (data.documentIds !== undefined) {
-    const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds);
+    const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds, db);
     docsRelation = { set: validDocIds.map((docId) => ({ id: docId })) };
   }
 
@@ -360,8 +370,8 @@ export async function updateBill(
     nextPaidAt = null;
   }
 
-  return prisma.personalBill.update({
-    where: { id },
+  return db.personalBill.update({
+    where,
     data: {
       ...(data.provider !== undefined ? { provider: data.provider } : {}),
       ...(data.amount !== undefined ? { amount: data.amount } : {}),
@@ -500,21 +510,23 @@ export async function createWarranty(
 export async function updateWarranty(
   organizationId: string,
   id: string,
-  data: z.infer<typeof UpdateWarrantySchema>
+  data: z.infer<typeof UpdateWarrantySchema>,
+  { db = prisma, expectedUpdatedAt }: RecordUpdateOptions = {}
 ) {
-  const existing = await prisma.personalWarranty.findFirst({
-    where: { id, organizationId },
+  const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
+  const existing = await db.personalWarranty.findFirst({
+    where,
     select: { id: true },
   });
   if (!existing) return null;
 
   const receiptDocumentId =
     data.receiptDocumentId !== undefined
-      ? await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId)
+      ? await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId, db)
       : undefined;
 
-  return prisma.personalWarranty.update({
-    where: { id },
+  return db.personalWarranty.update({
+    where,
     data: {
       ...(data.product !== undefined ? { product: data.product } : {}),
       ...(data.manufacturer !== undefined ? { manufacturer: data.manufacturer } : {}),
@@ -666,25 +678,27 @@ export async function createAsset(
 export async function updateAsset(
   organizationId: string,
   id: string,
-  data: z.infer<typeof UpdateAssetSchema>
+  data: z.infer<typeof UpdateAssetSchema>,
+  { db = prisma, expectedUpdatedAt }: RecordUpdateOptions = {}
 ) {
-  const existing = await prisma.lifeAsset.findFirst({
-    where: { id, organizationId },
+  const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
+  const existing = await db.lifeAsset.findFirst({
+    where,
     select: { id: true },
   });
   if (!existing) return null;
 
   const receiptDocumentId =
     data.receiptDocumentId !== undefined
-      ? await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId)
+      ? await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId, db)
       : undefined;
   const warrantyId =
     data.warrantyId !== undefined
-      ? await verifyTenantOptionalWarranty(organizationId, data.warrantyId)
+      ? await verifyTenantOptionalWarranty(organizationId, data.warrantyId, db)
       : undefined;
 
-  return prisma.lifeAsset.update({
-    where: { id },
+  return db.lifeAsset.update({
+    where,
     data: {
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.category !== undefined ? { category: data.category } : {}),
@@ -848,28 +862,30 @@ export async function createImportantDate(
 export async function updateImportantDate(
   organizationId: string,
   id: string,
-  data: z.infer<typeof UpdateImportantDateSchema>
+  data: z.infer<typeof UpdateImportantDateSchema>,
+  { db = prisma, expectedUpdatedAt }: RecordUpdateOptions = {}
 ) {
-  const existing = await prisma.lifeReminder.findFirst({
-    where: { id, organizationId },
+  const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
+  const existing = await db.lifeReminder.findFirst({
+    where,
     select: { id: true, dueDate: true, reminderLeadDays: true },
   });
   if (!existing) return null;
 
   const [documentId, assetId, subscriptionId, billId, warrantyId] = await Promise.all([
-    data.documentId !== undefined ? verifyTenantOptionalDoc(organizationId, data.documentId) : Promise.resolve(undefined),
-    data.assetId !== undefined ? verifyTenantOptionalAsset(organizationId, data.assetId) : Promise.resolve(undefined),
-    data.subscriptionId !== undefined ? verifyTenantOptionalSubscription(organizationId, data.subscriptionId) : Promise.resolve(undefined),
-    data.billId !== undefined ? verifyTenantOptionalBill(organizationId, data.billId) : Promise.resolve(undefined),
-    data.warrantyId !== undefined ? verifyTenantOptionalWarranty(organizationId, data.warrantyId) : Promise.resolve(undefined),
+    data.documentId !== undefined ? verifyTenantOptionalDoc(organizationId, data.documentId, db) : Promise.resolve(undefined),
+    data.assetId !== undefined ? verifyTenantOptionalAsset(organizationId, data.assetId, db) : Promise.resolve(undefined),
+    data.subscriptionId !== undefined ? verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db) : Promise.resolve(undefined),
+    data.billId !== undefined ? verifyTenantOptionalBill(organizationId, data.billId, db) : Promise.resolve(undefined),
+    data.warrantyId !== undefined ? verifyTenantOptionalWarranty(organizationId, data.warrantyId, db) : Promise.resolve(undefined),
   ]);
 
   const effectiveDueDate = data.dueDate ?? existing.dueDate;
   const effectiveLead = data.reminderLeadDays ?? existing.reminderLeadDays ?? 7;
   const reminderDate = computeReminderDate(effectiveDueDate, effectiveLead);
 
-  return prisma.lifeReminder.update({
-    where: { id },
+  return db.lifeReminder.update({
+    where,
     data: {
       ...(data.title !== undefined ? { title: data.title } : {}),
       ...(data.description !== undefined ? { description: data.description } : {}),

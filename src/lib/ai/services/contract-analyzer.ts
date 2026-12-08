@@ -71,7 +71,6 @@ Return as JSON:
 Document Text:
 ${extractedText}`
 
-      console.log(`🔍 [CONTRACT ANALYZER] Starting contract analysis for document: ${documentName}`);
       console.log(`🔍 [CONTRACT ANALYZER] Text length: ${extractedText.length} characters`);
       
       const result = await simpleAIClient.generateCompletion({
@@ -91,7 +90,6 @@ ${extractedText}`
       })
 
       console.log(`🔍 [CONTRACT ANALYZER] AI service responded with content length: ${result.content?.length || 0}`);
-      console.log(`🔍 [CONTRACT ANALYZER] Raw AI response:`, result.content?.substring(0, 500) + '...');
 
       if (!result.content) {
         throw new Error('No response from AI service')
@@ -99,8 +97,6 @@ ${extractedText}`
 
       const analysis = this.parseContractAnalysis(result.content, extractedText)
       console.log(`🔍 [CONTRACT ANALYZER] Parsed analysis:`, {
-        contractType: analysis.contractType,
-        estimatedValue: analysis.estimatedValue,
         requirementsCount: analysis.requirements.length,
         risksCount: analysis.risks.length,
         opportunitiesCount: analysis.opportunities.length
@@ -108,8 +104,8 @@ ${extractedText}`
       
       return { success: true, analysis }
 
-    } catch (error) {
-      console.error('Contract analysis error:', error)
+    } catch {
+      console.error('Contract analysis failed')
       
       // Fallback analysis with basic contract patterns
       const fallbackAnalysis = this.generateFallbackContractAnalysis(extractedText, documentType)
@@ -136,8 +132,8 @@ ${extractedText}`
         opportunities: this.validateStringArray(parsed.opportunities || [])
       }
 
-    } catch (error) {
-      console.error('Failed to parse contract analysis:', error)
+    } catch {
+      console.error('Failed to parse contract analysis')
       return this.generateFallbackContractAnalysis(originalText, 'Unknown')
     }
   }

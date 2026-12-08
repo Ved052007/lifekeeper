@@ -15,13 +15,15 @@ import {
   executeSearchDocuments,
   executeSearchRecords,
   executeCalculateSubscriptionSpending,
-  executeCreateReminder,
   checkForbiddenOperation,
 } from '@/lib/ai/assistant/tools';
 import { LifeAssistantOrchestrator } from '@/lib/ai/assistant/orchestrator';
+import { confirmAssistantWrite, prepareAssistantWrite } from '@/lib/ai/assistant/write-intents';
 
 jest.mock('@/lib/db', () => ({
   prisma: {
+    user: { findFirst: jest.fn() },
+    assistantWriteIntent: { create: jest.fn(), deleteMany: jest.fn(), findFirst: jest.fn() },
     document: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -262,61 +264,20 @@ describe('Lifekeeper AI Life Assistant - Acceptance Test Suite', () => {
   // ===========================================================================
   // TEST 5: Safe AI Tools & Two-Phase Confirmation Gate
   // ===========================================================================
-  test('5. Requires explicit user confirmation before creating reminders or modifying records', async () => {
-    // Attempt 1: Without explicit confirmation flag
-    const unconfirmedCall = await executeCreateReminder(
-      {
-        title: 'Renew Passport',
-        dueDate: '2027-04-15T09:00:00Z',
-        category: 'LEGAL',
-        priority: 'HIGH',
-        confirmed: false, // NOT confirmed
-      },
-      TENANT_A
-    );
-
-    // Must return REQUIRES_CONFIRMATION and not touch the database
-    expect(unconfirmedCall.status).toBe('REQUIRES_CONFIRMATION');
-    expect(unconfirmedCall.confirmation).toBeDefined();
-    expect(unconfirmedCall.confirmation?.title).toContain('Renew Passport');
+  test('5. Requires a persisted approval and denies viewer proposals before writes', async () => {
+    const reminder = { title: 'Synthetic policy renewal', dueDate: '2027-04-15T09:00:00Z' };
+    const id = '11111111-1111-4111-8111-111111111111';
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue({ role: 'VIEWER' });
+    await expect(prepareAssistantWrite(TENANT_A, 'create_reminder', reminder)).rejects.toMatchObject({ status: 403 });
+    expect(prisma.assistantWriteIntent.create).not.toHaveBeenCalled();
+    (prisma.user.findFirst as jest.Mock).mockResolvedValue({ role: 'MEMBER' });
+    (prisma.assistantWriteIntent.create as jest.Mock).mockResolvedValue({ id });
+    const confirmation = await prepareAssistantWrite(TENANT_A, 'create_reminder', reminder);
+    expect(confirmation).toMatchObject({ id, status: 'pending', payload: reminder });
     expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
-
-    // Attempt 2: With explicit user confirmation
-    const mockCreatedReminder = {
-      id: 'rem-passport-101',
-      organizationId: TENANT_A.organizationId,
-      userId: TENANT_A.userId,
-      title: 'Renew Passport',
-      dueDate: new Date('2027-04-15T09:00:00Z'),
-      reminderDate: new Date('2027-04-08T09:00:00Z'),
-      reminderLeadDays: 7,
-      category: 'LEGAL',
-      priority: 'HIGH',
-      status: 'UPCOMING',
-    };
-    (prisma.lifeReminder.create as jest.Mock).mockResolvedValue(mockCreatedReminder);
-
-    const confirmedCall = await executeCreateReminder(
-      {
-        title: 'Renew Passport',
-        dueDate: '2027-04-15T09:00:00Z',
-        category: 'LEGAL',
-        priority: 'HIGH',
-        confirmed: true, // EXPLICIT CONFIRMATION
-      },
-      TENANT_A
-    );
-
-    expect(confirmedCall.status).toBe('COMPLETED');
-    expect(prisma.lifeReminder.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        data: expect.objectContaining({
-          organizationId: TENANT_A.organizationId,
-          title: 'Renew Passport',
-        }),
-      })
-    );
-    expect(confirmedCall.citation?.url).toBe('/reminders?id=rem-passport-101');
+    (prisma.assistantWriteIntent.findFirst as jest.Mock).mockResolvedValue(null);
+    await expect(confirmAssistantWrite(TENANT_A, id, 'create_reminder', confirmation.payload)).rejects.toMatchObject({ status: 404 });
+    expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
   });
 
   // ===========================================================================

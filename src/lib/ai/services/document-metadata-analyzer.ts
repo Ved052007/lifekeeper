@@ -41,7 +41,6 @@ export class DocumentMetadataAnalyzer extends BaseAnalyzer {
     metadata?: DocumentMetadataAnalysis
     error?: string
   }> {
-    console.log(`🔍 [METADATA ANALYZER] Starting analysis for: ${documentName}`);
     console.log(`🔍 [METADATA ANALYZER] Text length: ${extractedText.length} characters`);
 
     try {
@@ -135,21 +134,11 @@ ${extractedText}`
       console.log(`🔍 [METADATA ANALYZER] Response length: ${response?.length || 0} characters`);
       console.log(`🔍 [METADATA ANALYZER] About to parse AI response`);
       const metadata = this.parseMetadataResponse(response, extractedText)
-      console.log(`✅ [METADATA ANALYZER] Successfully parsed metadata:`, JSON.stringify(metadata, null, 2));
-
-      // CRITICAL DEBUG: Verify tags are present
-      console.log(`🏷️ [TAGS DEBUG] Parsed metadata tags:`, {
-        hasTags: !!metadata.tags,
-        tagsArray: metadata.tags,
-        tagsCount: metadata.tags?.length || 0,
-        tagsFirstFew: metadata.tags?.slice(0, 3)
-      });
 
       return { success: true, metadata }
 
     } catch (error) {
-      console.error('❌ [METADATA ANALYZER] Error during analysis:', error)
-      console.error('❌ [METADATA ANALYZER] Error stack:', error instanceof Error ? error.stack : 'No stack trace');
+      console.error('[Metadata analyzer] Analysis failed')
 
       // Check if it's a timeout error
       if (error instanceof Error && (error.message.includes('timeout') || error.message.includes('AbortError'))) {
@@ -159,15 +148,6 @@ ${extractedText}`
       // Fallback analysis
       console.log(`🔄 [METADATA ANALYZER] Using fallback metadata generation`);
       const fallbackMetadata = this.generateFallbackMetadata(extractedText, documentName)
-      console.log(`✅ [METADATA ANALYZER] Fallback metadata generated:`, JSON.stringify(fallbackMetadata, null, 2));
-
-      // CRITICAL DEBUG: Verify fallback tags
-      console.log(`🏷️ [FALLBACK TAGS DEBUG] Generated fallback tags:`, {
-        hasTags: !!fallbackMetadata.tags,
-        tagsArray: fallbackMetadata.tags,
-        tagsCount: fallbackMetadata.tags?.length || 0,
-        tagsFirstFew: fallbackMetadata.tags?.slice(0, 3)
-      });
 
       return { success: true, metadata: fallbackMetadata }
     }
@@ -192,8 +172,8 @@ ${extractedText}`
         complexityScore: ResponseValidators.validateScore(parsed.complexityScore, 5, 1, 10)
       }
 
-    } catch (error) {
-      console.error('Failed to parse metadata response:', error)
+    } catch {
+      console.error('Failed to parse metadata response')
       return this.generateFallbackMetadata(response, '')
     }
   }

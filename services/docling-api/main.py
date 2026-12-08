@@ -11,13 +11,15 @@ License: MIT
 """
 
 import os
-import io
+import asyncio
 import tempfile
 import base64
 import secrets
 import threading
+import time
 from functools import lru_cache
 from starlette.concurrency import run_in_threadpool
+from starlette.formparsers import MultiPartException
 from typing import Optional, Dict, Any, List
 from pathlib import Path
 
@@ -26,12 +28,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from docling.document_converter import DocumentConverter, PdfFormatOption
-from docling.datamodel.base_models import InputFormat
-from docling.datamodel.pipeline_options import PdfPipelineOptions
-
 # PDF to Image conversion
-import fitz  # PyMuPDF
+import pymupdf as fitz
 
 # Initialize FastAPI app
 app = FastAPI(
@@ -49,6 +47,65 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+PAGE_IMAGE_BYTES = 16 * 1024 * 1024
+PAGE_IMAGE_REQUEST_BYTES = PAGE_IMAGE_BYTES + 64 * 1024
+PAGE_IMAGE_UPLOAD_SECONDS = 20
+PAGE_IMAGE_RESPONSE_BYTES = 16 * 1024 * 1024
+PAGE_IMAGE_COUNT = 10
+PDF_PAGE_COUNT = 200
+PAGE_IMAGE_PIXELS = 8_000_000
+PAGE_IMAGE_DIMENSION = 4096
+
+
+class PageImageRequestLimit:
+    """Bound the request before the multipart parser spools its body."""
+
+    def __init__(self, app):
+        self.app = app
+        self.slots = threading.BoundedSemaphore(1)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["path"].rstrip("/") != "/extract-page-images" or scope["method"] != "POST":
+            return await self.app(scope, receive, send)
+        length = dict(scope["headers"]).get(b"content-length", b"")
+        if length.isdigit() and (len(length) > 10 or int(length) > PAGE_IMAGE_REQUEST_BYTES):
+            return await JSONResponse({"detail": "PDF upload exceeds the size limit"}, status_code=413)(scope, receive, send)
+        if not self.slots.acquire(blocking=False):
+            return await JSONResponse({"detail": "Page extraction is busy"}, status_code=503,
+                                      headers={"Retry-After": "1"})(scope, receive, send)
+
+        total = 0
+        deadline = time.monotonic() + PAGE_IMAGE_UPLOAD_SECONDS
+        rejection = None
+
+        async def limited_receive():
+            nonlocal total, rejection
+            try:
+                message = await asyncio.wait_for(receive(), timeout=max(0, deadline - time.monotonic()))
+            except TimeoutError:
+                rejection = 408
+                raise MultiPartException("PDF upload timed out") from None
+            total += len(message.get("body", b""))
+            if total > PAGE_IMAGE_REQUEST_BYTES:
+                # Starlette closes spooled files on a multipart parsing error.
+                rejection = 413
+                raise MultiPartException("PDF upload exceeds the size limit")
+            return message
+
+        async def limited_send(message):
+            # FastAPI maps the multipart error to 400 after closing its spooled files.
+            if message["type"] == "http.response.start" and message["status"] == 400 and rejection is not None:
+                message = {**message, "status": rejection}
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, limited_send)
+        finally:
+            self.slots.release()
+
+
+app.add_middleware(PageImageRequestLimit)
+
 @app.middleware("http")
 async def require_worker_token(request, call_next):
     if request.url.path == "/health":
@@ -65,6 +122,10 @@ _conversion_lock = threading.Lock()
 
 @lru_cache(maxsize=1)
 def get_converter(ocr_enabled=False, extract_tables=True, extract_images=True):
+    from docling.document_converter import DocumentConverter, PdfFormatOption
+    from docling.datamodel.base_models import InputFormat
+    from docling.datamodel.pipeline_options import PdfPipelineOptions
+
     options = PdfPipelineOptions()
     options.do_ocr = ocr_enabled
     options.do_table_structure = extract_tables
@@ -253,7 +314,7 @@ async def process_document(
         processing_time_ms = int((time.time() - start_time) * 1000)
         return ProcessingResponse(
             success=False,
-            error=f"Processing failed: {str(e)}",
+            error="Document processing failed",
             processing_time_ms=processing_time_ms
         )
 
@@ -269,78 +330,48 @@ async def extract_page_images(
     max_pages: int = Form(default=10),
     dpi: int = Form(default=150)
 ):
-    """
-    Extract pages from PDF as base64-encoded images.
-
-    Args:
-        file: PDF file to process
-        max_pages: Maximum number of pages to extract (default: 10)
-        dpi: Image resolution in DPI (default: 150, higher = better quality but larger)
-
-    Returns:
-        List of page images as base64 strings
-    """
-    import time
-    start_time = time.time()
+    try:
+        if not 1 <= max_pages <= PAGE_IMAGE_COUNT or not 72 <= dpi <= 200:
+            raise HTTPException(status_code=422, detail="Choose 1–10 pages and a DPI between 72 and 200")
+        if file.size is not None and file.size > PAGE_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="PDF upload exceeds the size limit")
+        content = await file.read(PAGE_IMAGE_BYTES + 1)
+        if len(content) > PAGE_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="PDF upload exceeds the size limit")
+    finally:
+        await file.close()
 
     try:
-        # Read file content
-        file_content = await file.read()
+        return await run_in_threadpool(render_page_images, content, max_pages, dpi)
+    except (fitz.FileDataError, ValueError, RuntimeError):
+        raise HTTPException(status_code=422, detail="The PDF could not be read") from None
 
-        # Open PDF with PyMuPDF
-        pdf_document = fitz.open(stream=file_content, filetype="pdf")
 
-        page_images = []
-        num_pages = min(len(pdf_document), max_pages)
-
-        for page_num in range(num_pages):
-            try:
-                page = pdf_document[page_num]
-
-                # Convert page to image
-                # zoom factor: dpi/72 (72 is default PDF DPI)
-                zoom = dpi / 72
-                mat = fitz.Matrix(zoom, zoom)
-                pix = page.get_pixmap(matrix=mat, alpha=False)
-
-                # Convert to PNG bytes
-                img_bytes = pix.tobytes("png")
-
-                # Encode to base64
-                img_base64 = base64.b64encode(img_bytes).decode('utf-8')
-
-                page_images.append({
-                    "page": page_num + 1,
-                    "width": pix.width,
-                    "height": pix.height,
-                    "format": "png",
-                    "base64": img_base64
-                })
-
-            except Exception as page_error:
-                print(f"Failed to convert page {page_num + 1}: {str(page_error)}")
-                continue
-
-        pdf_document.close()
-
-        processing_time_ms = int((time.time() - start_time) * 1000)
-
-        return {
-            "success": True,
-            "num_pages": num_pages,
-            "images": page_images,
-            "processing_time_ms": processing_time_ms
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        processing_time_ms = int((time.time() - start_time) * 1000)
-        return {
-            "success": False,
-            "error": f"Page extraction failed: {str(e)}",
-            "processing_time_ms": processing_time_ms
-        }
+def render_page_images(content, max_pages, dpi):
+    started = time.monotonic()
+    matrix = fitz.Matrix(dpi / 72, dpi / 72)
+    images = []
+    response_bytes = 1024
+    with fitz.open(stream=content, filetype="pdf") as pdf:
+        if not pdf.is_pdf or pdf.needs_pass or pdf.page_count < 1:
+            raise HTTPException(status_code=422, detail="Upload a readable PDF")
+        if pdf.page_count > PDF_PAGE_COUNT:
+            raise HTTPException(status_code=413, detail="PDF contains too many pages")
+        for page_number in range(min(pdf.page_count, max_pages)):
+            page = pdf[page_number]
+            rect = (page.rect * matrix).irect
+            if (min(rect.width, rect.height) <= 0 or max(rect.width, rect.height) > PAGE_IMAGE_DIMENSION
+                    or rect.width * rect.height > PAGE_IMAGE_PIXELS):
+                raise HTTPException(status_code=413, detail="Rendered PDF page exceeds the pixel limit")
+            pixmap = page.get_pixmap(matrix=matrix, colorspace=fitz.csRGB, alpha=False)
+            image = pixmap.tobytes("png")
+            response_bytes += 4 * ((len(image) + 2) // 3) + 128
+            if response_bytes > PAGE_IMAGE_RESPONSE_BYTES:
+                raise HTTPException(status_code=413, detail="Page images exceed the response size limit")
+            images.append({"page": page_number + 1, "width": pixmap.width, "height": pixmap.height,
+                           "format": "png", "base64": base64.b64encode(image).decode("ascii")})
+    return {"success": True, "num_pages": len(images), "images": images,
+            "processing_time_ms": int((time.monotonic() - started) * 1000)}
 
 
 if __name__ == "__main__":

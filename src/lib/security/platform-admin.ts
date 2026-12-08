@@ -23,3 +23,14 @@ export function isPlatformAdminId(
 export function isPlatformAdmin(userId?: string | null): boolean {
   return isPlatformAdminId(userId);
 }
+
+export class PlatformAccessError extends Error {
+  constructor(readonly status: 401 | 403) {
+    super(status === 401 ? 'Unauthorized' : 'Platform administrator access required');
+  }
+}
+
+export function assertPlatformAdmin(userId?: string | null): asserts userId is string {
+  if (!userId) throw new PlatformAccessError(401);
+  if (!isPlatformAdminId(userId)) throw new PlatformAccessError(403);
+}

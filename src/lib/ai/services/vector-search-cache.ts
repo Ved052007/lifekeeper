@@ -72,7 +72,7 @@ export class VectorSearchCache {
       return null
     }
 
-    console.log(`🎯 [Cache] Cache hit for query: "${query.substring(0, 50)}..."`)
+    console.log('[Vector cache] Hit')
     return entry.results
   }
 
@@ -107,7 +107,7 @@ export class VectorSearchCache {
     }
 
     this.cache.set(key, entry)
-    console.log(`📝 [Cache] Cached ${results.length} results for query: "${query.substring(0, 50)}..."`)
+    console.log('[Vector cache] Results stored:', results.length)
   }
 
   /**

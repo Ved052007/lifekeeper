@@ -276,40 +276,30 @@ export function LifekeeperAssistant({
   // Confirm Tool Execution
   const handleConfirmTool = async (confirmation: PendingConfirmation, messageId: string) => {
     setExecutingConfirmationId(confirmation.id);
+    setError(null);
     try {
       const res = await fetch('/api/v1/ai/assistant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'confirm_tool',
+          confirmationId: confirmation.id,
           toolName: confirmation.toolName,
           payload: confirmation.payload,
           conversationId: currentConversationId,
         }),
       });
 
-      if (!res.ok) {
-        throw new Error('Failed to execute confirmed action.');
-      }
-
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) throw new Error(data?.error ?? 'Unable to confirm this action.');
       if (data.success && data.message) {
-        setMessages(prev =>
-          prev
-            .map(m => {
-              if (m.id === messageId && m.pendingConfirmation) {
-                return {
-                  ...m,
-                  pendingConfirmation: { ...m.pendingConfirmation, status: 'confirmed' as const },
-                };
-              }
-              return m;
-            })
-            .concat(data.message)
-        );
+        setMessages(prev => {
+          const updated = prev.map(m => m.id === messageId && m.pendingConfirmation
+            ? { ...m, pendingConfirmation: { ...m.pendingConfirmation, status: 'confirmed' as const } } : m);
+          return updated.some(m => m.id === data.message.id) ? updated : updated.concat(data.message);
+        });
       }
     } catch (err: unknown) {
-      console.error('Confirmation error:', err);
       const msg = err instanceof Error ? err.message : 'Action execution failed';
       setError(msg);
     } finally {
@@ -318,18 +308,22 @@ export function LifekeeperAssistant({
   };
 
   // Cancel Tool Execution
-  const handleCancelTool = (_confirmationId: string, messageId: string) => {
-    setMessages(prev =>
-      prev.map(m => {
-        if (m.id === messageId && m.pendingConfirmation) {
-          return {
-            ...m,
-            pendingConfirmation: { ...m.pendingConfirmation, status: 'cancelled' as const },
-          };
-        }
-        return m;
-      })
-    );
+  const handleCancelTool = async (confirmationId: string, messageId: string) => {
+    setExecutingConfirmationId(confirmationId);
+    setError(null);
+    try {
+      const res = await fetch('/api/v1/ai/assistant', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'cancel_tool', confirmationId }),
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Unable to cancel this action.');
+      setMessages(prev => prev.map(m => m.id === messageId && m.pendingConfirmation
+        ? { ...m, pendingConfirmation: { ...m.pendingConfirmation, status: 'cancelled' as const } } : m));
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to cancel this action.');
+    } finally {
+      setExecutingConfirmationId(null);
+    }
   };
 
   const history = (
@@ -631,7 +625,10 @@ export function LifekeeperAssistant({
                           {msg.pendingConfirmation.description}
                         </p>
 
-                        {msg.pendingConfirmation.status === 'pending' && (
+                        {msg.pendingConfirmation.status === 'pending' && !msg.pendingConfirmation.expiresAt && (
+                          <p className="text-xs text-muted-foreground">Ask the assistant to review this action again.</p>
+                        )}
+                        {msg.pendingConfirmation.status === 'pending' && msg.pendingConfirmation.expiresAt && (
                           <div className="flex items-center gap-2 pt-1">
                             <button
                               type="button"

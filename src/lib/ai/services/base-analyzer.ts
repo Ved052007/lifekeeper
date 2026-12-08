@@ -168,7 +168,6 @@ export abstract class BaseAnalyzer {
   protected parseJsonResponse(response: string, fallbackData: any = {}): any {
     try {
       console.log(`🔍 [${this.getAnalyzerName()}] Parsing response, length: ${response.length}`);
-      console.log(`🔍 [${this.getAnalyzerName()}] Raw response preview:`, response.substring(0, 300) + '...');
 
       // Try multiple extraction patterns for JSON
       let jsonMatch;
@@ -194,11 +193,9 @@ export abstract class BaseAnalyzer {
 
       if (!jsonMatch) {
         console.error(`❌ [${this.getAnalyzerName()}] No JSON object found in response`);
-        console.error(`❌ [${this.getAnalyzerName()}] Full response:`, response);
         throw new Error('No JSON object found in response');
       }
 
-      console.log(`🔍 [${this.getAnalyzerName()}] Found JSON match:`, jsonMatch[0].substring(0, 300) + (jsonMatch[0].length > 300 ? '...' : ''));
 
       // Clean up the JSON string before parsing
       let cleanJson = jsonMatch[0].trim();
@@ -208,14 +205,11 @@ export abstract class BaseAnalyzer {
 
       const parsed = JSON.parse(cleanJson);
 
-      console.log(`✅ [${this.getAnalyzerName()}] Successfully parsed JSON with keys:`, Object.keys(parsed));
-      console.log(`🔍 [${this.getAnalyzerName()}] Parsed data preview:`, JSON.stringify(parsed, null, 2).substring(0, 500) + '...');
 
       return parsed;
 
     } catch (error) {
-      console.error(`❌ [${this.getAnalyzerName()}] Failed to parse JSON response:`, error);
-      console.error(`❌ [${this.getAnalyzerName()}] Response that failed to parse:`, response.substring(0, 800));
+      console.error(`[${this.getAnalyzerName()}] Failed to parse JSON response`);
       throw new Error(`Failed to parse JSON response: ${error instanceof Error ? error.message : 'Unknown error'}`);
     }
   }

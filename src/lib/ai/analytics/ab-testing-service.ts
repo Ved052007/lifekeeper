@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { generateId } from '../../utils';
+import { assertPlatformAdmin } from '@/lib/security/platform-admin';
 
 const prisma = new PrismaClient();
 
@@ -101,7 +102,8 @@ export class ABTestingService {
   /**
    * Create a new A/B test
    */
-  async createTest(config: Omit<ABTestConfig, 'id'>): Promise<ABTestConfig> {
+  async createTest(config: Omit<ABTestConfig, 'id'>, clerkId?: string | null): Promise<ABTestConfig> {
+    assertPlatformAdmin(clerkId);
     const testId = generateId();
 
     // Validate test configuration
@@ -303,7 +305,8 @@ export class ABTestingService {
   /**
    * Analyze A/B test results
    */
-  async analyzeTest(testId: string): Promise<ABTestAnalysis> {
+  async analyzeTest(testId: string, clerkId?: string | null): Promise<ABTestAnalysis> {
+    assertPlatformAdmin(clerkId);
     const test = await prisma.aBTest.findUnique({
       where: { id: testId },
       include: {
@@ -390,7 +393,7 @@ export class ABTestingService {
   /**
    * Get test performance over time
    */
-  async getTestPerformanceHistory(testId: string, hours: number = 24): Promise<Array<{
+  async getTestPerformanceHistory(testId: string, hours: number = 24, clerkId?: string | null): Promise<Array<{
     timestamp: Date;
     variantId: string;
     variantName: string;
@@ -399,6 +402,7 @@ export class ABTestingService {
     avgCost: number;
     participantCount: number;
   }>> {
+    assertPlatformAdmin(clerkId);
     const startTime = new Date();
     startTime.setHours(startTime.getHours() - hours);
 
@@ -461,7 +465,8 @@ export class ABTestingService {
   /**
    * Stop an A/B test
    */
-  async stopTest(testId: string, reason: string): Promise<void> {
+  async stopTest(testId: string, reason: string, clerkId?: string | null): Promise<void> {
+    assertPlatformAdmin(clerkId);
     await prisma.aBTest.update({
       where: { id: testId },
       data: {
@@ -474,7 +479,7 @@ export class ABTestingService {
   /**
    * Get test summary for dashboard
    */
-  async getTestSummary(organizationId?: string): Promise<{
+  async getTestSummary(organizationId?: string, clerkId?: string | null): Promise<{
     activeTests: number;
     completedTests: number;
     totalParticipants: number;
@@ -487,6 +492,7 @@ export class ABTestingService {
       winner?: string;
     }>;
   }> {
+    assertPlatformAdmin(clerkId);
     const now = new Date();
     const monthAgo = new Date();
     monthAgo.setMonth(monthAgo.getMonth() - 1);

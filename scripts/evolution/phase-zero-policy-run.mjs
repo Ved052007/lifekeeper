@@ -6,6 +6,7 @@ import { browserReplay } from './phase-zero-browser.mjs';
 import { localDatabase, seedDatabase } from './phase-zero-db.mjs';
 import { fixtureEnvironment, fixtureIds, identityHeader, launch, localPort, replaceFixtureFile, snapshot, stop, until, waitForHTTP } from './phase-zero-local.mjs';
 import { replayPolicy, requests } from './phase-zero-policy.mjs';
+import { replayPhaseOne } from './phase-one-acceptance.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
@@ -112,7 +113,9 @@ try {
     return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
   });
   const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId }));
-  await replayPolicy({ require: context.require, request: requests(origin, nonce), database, report: runReport, browser });
+  const request = requests(origin, nonce);
+  await replayPolicy({ require: context.require, request, database, report: runReport, browser });
+  if (process.argv[3] === '--phase-one') runReport.phaseOne = await replayPhaseOne({ request, database });
   if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {
   runReport.failure = error.message;

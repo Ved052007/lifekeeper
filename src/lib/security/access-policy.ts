@@ -2,6 +2,10 @@ export { isPlatformAdminId } from './platform-admin';
 
 export type AccessPermission = 'READ' | 'WRITE' | 'DELETE' | 'SHARE' | 'COMMENT';
 
+export function canWriteRecords(role: string | null | undefined): boolean {
+  return role === 'OWNER' || role === 'ADMIN' || role === 'MEMBER';
+}
+
 export function canAccessOrganization(
   user: { organizationId?: string | null; role?: string | null } | null | undefined,
   organizationId?: string | null

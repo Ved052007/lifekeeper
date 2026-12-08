@@ -114,11 +114,6 @@ export class DocumentChunker {
     console.log(
       `✅ Semantic chunking complete: ${finalChunks.length} chunks, ${totalTokens} total tokens`
     )
-    finalChunks.forEach((chunk, idx) => {
-      console.log(
-        `  Chunk ${idx + 1}: "${chunk.content.substring(0, 80)}..." (${chunk.tokenCount} tokens, ${chunk.keywords.length} keywords)`
-      )
-    })
 
     return {
       chunks: finalChunks,
@@ -561,9 +556,6 @@ export class DocumentChunker {
           )
         )
 
-        console.log(
-          `📝 Created chunk ${chunkIndex}: ${chunkContent.substring(0, 100)}... (${this.estimateTokens(chunkContent)} tokens)`
-        )
         chunkIndex++
       }
 

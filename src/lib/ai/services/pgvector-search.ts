@@ -41,7 +41,7 @@ export class PgVectorSearchService {
     options: SearchOptions = {}
   ): Promise<SearchResult[]> {
     if (filters.documentIds && filters.documentIds.length === 0) return [];
-    console.log('🔍 [pgvector] Starting similarity search:', { query, filters, options })
+    console.log('[pgvector] Starting similarity search')
 
     const {
       topK = 10,
@@ -297,7 +297,7 @@ export class PgVectorSearchService {
    */
   private async generateQueryEmbedding(query: string): Promise<number[]> {
     try {
-      console.log('🤖 [pgvector] Generating OpenAI embedding for query:', query)
+      console.log('[pgvector] Generating query embedding')
 
       // Use the existing OpenAI adapter through AI service manager
       const response = await fetch('https://api.openai.com/v1/embeddings', {

@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { ABTestManager } from '@/lib/ai/ab-testing/ab-test-manager';
+import { assertPlatformAdmin, PlatformAccessError } from '@/lib/security/platform-admin';
+
+const headers = { 'Cache-Control': 'private, no-store' };
 
 /**
  * @swagger
@@ -65,29 +68,30 @@ import { ABTestManager } from '@/lib/ai/ab-testing/ab-test-manager';
 export async function GET(request: NextRequest) {
   try {
     const { userId } = await auth();
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
+    assertPlatformAdmin(userId);
 
     const { searchParams } = new URL(request.url);
     const testId = searchParams.get('testId');
 
-    if (!testId) {
+    if (!testId || testId.length > 128) {
       return NextResponse.json(
         { error: 'Missing testId parameter' },
-        { status: 400 }
+        { status: 400, headers }
       );
     }
 
     const abTestManager = ABTestManager.getInstance();
-    const metrics = await abTestManager.getTestMetrics(testId);
+    const metrics = await abTestManager.getTestMetrics(testId, userId);
 
-    return NextResponse.json({ metrics });
+    return NextResponse.json({ metrics }, { headers });
   } catch (error) {
-    console.error('Failed to fetch A/B test metrics:', error);
+    if (error instanceof PlatformAccessError) {
+      return NextResponse.json({ error: error.message }, { status: error.status, headers });
+    }
+    console.error('Failed to fetch A/B test metrics');
     return NextResponse.json(
       { error: 'Internal server error' },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }

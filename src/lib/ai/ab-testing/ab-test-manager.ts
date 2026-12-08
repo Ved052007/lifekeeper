@@ -1,6 +1,7 @@
 import { AIServiceManager } from '@/lib/ai/ai-service-manager';
 import { prisma } from '@/lib/db';
 import { redis } from '@/lib/redis';
+import { assertPlatformAdmin } from '@/lib/security/platform-admin';
 
 export interface ABTestVariant {
   id: string;
@@ -62,11 +63,9 @@ export interface ABTestResult {
 export class ABTestManager {
   private static instance: ABTestManager;
   private activeTests: Map<string, ABTestConfig> = new Map();
-  private metricsCache: Map<string, ABTestMetrics[]> = new Map();
+  private initialLoad?: Promise<void>;
 
-  private constructor() {
-    this.loadActiveTests();
-  }
+  private constructor() {}
 
   static getInstance(): ABTestManager {
     if (!ABTestManager.instance) {
@@ -130,8 +129,8 @@ export class ABTestManager {
         JSON.stringify(Array.from(this.activeTests.values())),
         { ex: 300 }
       );
-    } catch (error) {
-      console.error('Failed to load active A/B tests:', error);
+    } catch {
+      console.error('Failed to load active A/B tests');
     }
   }
 
@@ -140,6 +139,7 @@ export class ABTestManager {
     userId: string,
     organizationId: string
   ): Promise<ABTestVariant | null> {
+    await (this.initialLoad ??= this.loadActiveTests());
     const test = this.activeTests.get(testId);
     if (!test || !test.enabled || new Date() < test.startDate || (test.endDate && new Date() >= test.endDate)) return null;
 
@@ -312,7 +312,7 @@ export class ABTestManager {
     };
   }
 
-  async recordTestResult(result: ABTestResult) {
+  private async recordTestResult(result: ABTestResult) {
     try {
       // Store in database
       await prisma.aBTestResult.create({
@@ -379,7 +379,9 @@ export class ABTestManager {
     await redis.set(metricsKey, JSON.stringify(metrics), { ex: 86400 }); // 24 hours
   }
 
-  async getTestMetrics(testId: string): Promise<ABTestMetrics[]> {
+  async getTestMetrics(testId: string, clerkId?: string | null): Promise<ABTestMetrics[]> {
+    assertPlatformAdmin(clerkId);
+    await (this.initialLoad ??= this.loadActiveTests());
     const test = this.activeTests.get(testId);
     if (!test) return [];
 
@@ -450,7 +452,8 @@ export class ABTestManager {
     };
   }
 
-  async createABTest(config: Omit<ABTestConfig, 'id'>, createdBy: string): Promise<ABTestConfig> {
+  async createABTest(config: Omit<ABTestConfig, 'id'>, createdBy: string, clerkId?: string | null): Promise<ABTestConfig> {
+    assertPlatformAdmin(clerkId);
     const test = await prisma.aBTest.create({
       data: {
         createdBy,
@@ -497,7 +500,8 @@ export class ABTestManager {
     return newConfig;
   }
 
-  async updateABTest(testId: string, updates: Partial<ABTestConfig>): Promise<void> {
+  async updateABTest(testId: string, updates: Partial<ABTestConfig>, clerkId?: string | null): Promise<void> {
+    assertPlatformAdmin(clerkId);
     await prisma.aBTest.update({
       where: { id: testId },
       data: {
@@ -512,7 +516,8 @@ export class ABTestManager {
     await this.loadActiveTests();
   }
 
-  async endABTest(testId: string): Promise<void> {
+  async endABTest(testId: string, clerkId?: string | null): Promise<void> {
+    assertPlatformAdmin(clerkId);
     await prisma.aBTest.update({
       where: { id: testId },
       data: {
@@ -568,12 +573,12 @@ export class ABTestManager {
     }
   }
 
-  async getWinningVariant(testId: string): Promise<{
+  async getWinningVariant(testId: string, clerkId?: string | null): Promise<{
     variant: ABTestVariant;
     confidence: number;
     metrics: ABTestMetrics;
   } | null> {
-    const metrics = await this.getTestMetrics(testId);
+    const metrics = await this.getTestMetrics(testId, clerkId);
     if (metrics.length < 2) return null;
 
     // Simple winner determination based on multiple factors

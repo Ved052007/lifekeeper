@@ -89,7 +89,6 @@ RETURN ONLY THE JSON OBJECT - NO OTHER TEXT OR EXPLANATIONS.
 Document Text:
 ${extractedText}`
 
-      console.log(`🔍 [SECURITY ANALYZER] Starting analysis for document: ${documentName}`);
       console.log(`🔍 [SECURITY ANALYZER] Text length: ${extractedText.length} characters`);
 
       const response = await this.executeAICompletion(
@@ -102,7 +101,6 @@ ${extractedText}`
         }
       )
 
-      console.log(`🔍 [SECURITY ANALYZER] Raw AI response (first 800 chars):`, response.substring(0, 800));
 
       const analysis = this.parseSecurityAnalysis(response, extractedText)
       console.log(`✅ [SECURITY ANALYZER] Final parsed analysis:`, {
@@ -127,8 +125,8 @@ ${extractedText}`
 
       return { success: true, analysis: analysis }
 
-    } catch (error) {
-      console.error('Security analysis error:', error)
+    } catch {
+      console.error('Security analysis failed')
 
       // Fallback analysis with conservative security approach
       const fallbackAnalysis = this.generateFallbackSecurityAnalysis(extractedText)
@@ -138,16 +136,7 @@ ${extractedText}`
 
   private parseSecurityAnalysis(response: string, originalText: string): SecurityAnalysis {
     try {
-      console.log(`🔍 [SECURITY ANALYZER] Parsing AI response (${response.length} chars):`, response.substring(0, 500) + '...');
-
       const parsed = this.parseJsonResponse(response)
-      console.log(`🔍 [SECURITY ANALYZER] Parsed JSON object:`, {
-        classification: parsed.classification,
-        confidenceScore: parsed.confidenceScore,
-        confidenceScoreType: typeof parsed.confidenceScore,
-        sensitiveDataDetected: parsed.sensitiveDataDetected,
-        allKeys: Object.keys(parsed)
-      });
 
       // Enhanced confidence score validation with detailed logging
       let confidenceScore;
@@ -176,8 +165,8 @@ ${extractedText}`
         confidenceScore
       }
 
-    } catch (error) {
-      console.error('❌ [SECURITY ANALYZER] Failed to parse security analysis, using fallback:', error)
+    } catch {
+      console.error('[Security analyzer] Failed to parse analysis, using fallback')
       return this.generateFallbackSecurityAnalysis(originalText)
     }
   }

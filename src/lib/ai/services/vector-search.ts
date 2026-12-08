@@ -80,7 +80,7 @@ export class VectorSearchService {
   ): Promise<SearchResult[]> {
     if (filters.documentIds && filters.documentIds.length === 0) return [];
     const startTime = Date.now()
-    console.log('🔍 Starting optimized similarity search:', { query: query.substring(0, 50), filters, options })
+    console.log('Starting vector similarity search')
 
     // Progressive timeout strategy: more time for complex operations
     const baseTimeoutMs = parseInt(process.env.VECTOR_SEARCH_TIMEOUT_MS || '5000', 10) // Default 5 seconds
@@ -225,7 +225,7 @@ export class VectorSearchService {
     filters: SearchFilters,
     options: SearchOptions = {}
   ): Promise<SearchResult[]> {
-    console.log('🔍 [Pinecone] Starting similarity search:', { query, filters, options })
+    console.log('[Pinecone] Starting similarity search')
 
     const {
       topK = 10,
@@ -253,23 +253,13 @@ export class VectorSearchService {
       )
 
       // Get organization namespace
-      console.log(
-        `🔍 [Pinecone] Getting namespace for organization ${filters.organizationId}...`
-      )
       const namespaceInfo = await this.namespaceManager.getOrCreateNamespace(filters.organizationId)
       const organizationNamespace = namespaceInfo.namespace
 
       // Get Pinecone index with organization namespace
-      console.log(
-        '🔗 [Pinecone] Connecting to Pinecone index:',
-        process.env.PINECONE_INDEX_NAME
-      )
       const index = this.pinecone.index(process.env.PINECONE_INDEX_NAME!)
       const namespacedIndex = index.namespace(organizationNamespace)
 
-      console.log(
-        `🗂️ [Pinecone] Using organization namespace: ${organizationNamespace}`
-      )
 
       // Build metadata filter - organizationId not needed since we're in the org namespace
       const metadataFilter: any = {}
@@ -277,43 +267,26 @@ export class VectorSearchService {
       // Only add documentId filter if provided (most restrictive)
       if (filters.documentId) {
         metadataFilter.documentId = filters.documentId
-        console.log('🎯 [Pinecone] Filtering by specific document:', filters.documentId)
       }
       // Add documentIds filter for multiple documents (used in document chat)
       else if (filters.documentIds?.length) {
         metadataFilter.documentId = { $in: filters.documentIds }
-        console.log('🎯 [Pinecone] Filtering by multiple documents:', filters.documentIds)
       }
 
       // Add document type filter if provided
       if (filters.documentTypes?.length) {
         metadataFilter.documentType = { $in: filters.documentTypes }
-        console.log('📄 Filtering by document types:', filters.documentTypes)
       }
 
       // Add NAICS codes filter if provided
       if (filters.naicsCodes?.length) {
         metadataFilter.naicsCodes = { $in: filters.naicsCodes }
-        console.log('🏷️ Filtering by NAICS codes:', filters.naicsCodes)
       }
 
       // Add tags filter if provided
       if (filters.tags?.length) {
         metadataFilter.tags = { $in: filters.tags }
-        console.log('🏷️ Filtering by tags:', filters.tags)
       }
-
-      console.log(
-        `🔍 Querying Pinecone namespace ${organizationNamespace} with filter:`,
-        metadataFilter
-      )
-      console.log('📊 Query details:', {
-        queryLength: query.length,
-        embeddingLength: queryEmbedding.length,
-        topK: rerank ? topK * 3 : topK,
-        minScore,
-        namespace: organizationNamespace,
-      })
 
       // Query Pinecone using dense vector query in organization namespace with timeout protection
       const queryStartTime = Date.now()
@@ -334,14 +307,7 @@ export class VectorSearchService {
       const queryTime = Date.now() - queryStartTime
       console.log(`⚡ [Pinecone] Query completed in ${queryTime}ms`)
 
-      console.log('📊 Pinecone query response:', {
-        namespace: organizationNamespace,
-        matchesCount: queryResponse.matches?.length || 0,
-        matches: queryResponse.matches?.map((m: any) => ({
-          id: m.id,
-          score: m.score,
-        })),
-      })
+      console.log('[Pinecone] Matches returned:', queryResponse.matches?.length ?? 0)
 
       // Process results and retrieve full chunk content from database
       const filteredMatches = (queryResponse.matches || []).filter(
@@ -385,11 +351,8 @@ export class VectorSearchService {
                 `⚠️ No full content found for chunk ${chunkIndex}, using metadata preview`
               )
             }
-          } catch (error) {
-            console.warn(
-              `⚠️ Could not retrieve full chunk content for ${documentId}:${chunkIndex}:`,
-              error
-            )
+          } catch {
+            console.warn('Could not retrieve recorded search chunk')
           }
         }
 
@@ -472,8 +435,6 @@ export class VectorSearchService {
     options: SearchOptions = {}
   ): Promise<HybridSearchResult[]> {
     console.log('🔀 Starting true hybrid search...')
-    console.log(`📝 Query: "${query}"`)
-    console.log(`🏷️ Keywords: [${keywords.join(', ')}]`)
 
     // First get vector search results
     const vectorResults = await this.searchSimilar(query, filters, {
@@ -522,7 +483,7 @@ export class VectorSearchService {
    */
   private async generateQueryEmbedding(query: string): Promise<number[]> {
     try {
-      console.log('🤖 Generating OpenAI embedding for query:', query.substring(0, 100))
+      console.log('Generating query embedding')
 
       if (!process.env.OPENAI_API_KEY) {
         throw new Error('OpenAI API key not configured')
@@ -551,10 +512,8 @@ export class VectorSearchService {
         clearTimeout(timeoutId)
 
         if (!response.ok) {
-          const errorText = await response.text().catch(() => 'Unknown error')
-          throw new Error(
-            `OpenAI API error: ${response.status} ${response.statusText}. Response: ${errorText}`
-          )
+          await response.body?.cancel().catch(() => undefined)
+          throw new Error(`OpenAI embedding response status: ${response.status}`)
         }
 
         const data = await response.json()
@@ -579,7 +538,7 @@ export class VectorSearchService {
           throw new Error('Embedding generation timed out. OpenAI API may be experiencing high latency.')
         }
 
-        console.error('❌ OpenAI embedding generation failed:', error.message)
+        console.error('OpenAI embedding generation failed')
 
         // More specific error messages for common issues
         if (error.message.includes('401')) {
@@ -591,7 +550,6 @@ export class VectorSearchService {
         }
       }
 
-      console.error('❌ OpenAI embedding generation failed:', error)
       throw error
     }
   }

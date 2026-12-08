@@ -82,3 +82,52 @@ The snapshot manifest lives at `.cache/evolution/phase-zero-snapshot.json`. Stru
 | Hosted staging | P0 release, infrastructure and service owners | Real Clerk, private Supabase storage, signed Inngest delivery, provider, billing and notification traffic, native hosted PostgreSQL schema, migrations and restore, Docling worker capacity, account purge and holdout retrieval are UNVERIFIED. The installed SDK, synthetic route results and isolated Postgres migration replay establish local behavior. |
 
 **Exact next action after authorization.** Recheck the current HEAD and overlay hashes, rerun the policy, browser, project checks and standalone smoke on the intended Phase 1 input, then address the assistant write boundary and platform metrics and provider balance visibility. Carry forward the two inherited failing gates and the hosted verification gaps.
+
+## Implementation Phase 1 — December 8, 2026
+
+**PASSED for isolated implementation and verification. Production release remains BLOCKED.** [Controls, caller contracts, advisory disposition and restore procedure](PHASE_ONE.md). The protected input snapshot was cut from `e2f689c` and both working overlays. Its 55 configured Jest suites, 23 Node tests, 14 migrations, build, signed-out standalone smoke, and keyboard policy replay passed again. Full types and the source Jest suite reproduced their Phase 0 failures. The workspace history changed independently to `f9efcec` during the phase. The Phase 1 checkpoint was projected onto the current HEAD while preserving existing staged and unstaged changes. Verification used the isolated candidate with those user overlays present.
+
+### Observed acceptance
+
+| Area | Evidence |
+| --- | --- |
+| Assistant role and scope | The real route accepted a viewer's reader request, denied viewer writes, rejected foreign and same-workspace different-actor approvals, rejected missing durable IDs and changed arguments, and rejected a role demotion before confirmation. |
+| Durable approvals | Parallel accepts and a later retry returned the same reminder ID and created one row. Cancelled and expired approvals produced no native record. A native edit made an outstanding approval stale. Two accepts of a fresh record edit yielded the same result and persisted the approved due date and zero lead time. |
+| Platform reads | Owner, editor, viewer and foreign actors received 403 for global metrics and provider credits. The platform actor read one seeded aggregate. Mocked data-layer assertions verified denial before cache, database and provider calls. Mocked upstream data preserved a verified zero and reported unknown on failure. |
+| Protected workflow replay | Six Phase 0 workflow groups passed on the final candidate. The synthetic original retained its hash after evidence export and revocation. The archived document remained hidden. Chromium navigated and saved the comparison by keyboard and captured both surfaces at four widths. |
+| Worker | Five ASGI tests passed with the pinned Python 3.14 test stack and real PyMuPDF rasterization. Both declared and streamed over-limit bodies were rejected. Timeout released the slot, health stayed available during a render, spool data was absent while rendering, and the next valid request passed. |
+| Migration | A synthetic PGlite backup supported forward migration, restore and reapply. Record and relationship counts, legacy link validation, server-only grants, three approval-table indexes and local original bytes matched the fixture. |
+
+### Commands and outcomes
+
+The candidate used Node 24.11.0, npm 11.9.0, Next 16.4.6 and aligned Prisma client, generator and CLI 6.19.3. Browser and queue verification used synthetic Clerk identities, two local workspaces, PostgreSQL 18.3 via PGlite, Inngest Dev Server, and the private disk adapter. Prisma and Next generation and all standard Node gates ran inside the isolated checkout.
+
+| Command | Exit and outcome |
+| --- | --- |
+| `node scripts/evolution/phase-zero-snapshot.mjs phase-one-input` | 0. Saved original staged and unstaged overlay digests and 1,452 tracked files. The candidate used a separate temporary Git index and the working versions of the Phase 1 files. |
+| `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache ../../lifekeeper-loop16-npm-cache` | 0. Installed 1,529 packages in the candidate using the locked set. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-one-candidate prepare` | 0. Generated Prisma and Next route types. |
+| `npm run type-check -- --incremental false --pretty false` | 0 on final runs. An early non-strict build-scope diagnostic on the revision object was corrected. |
+| `npm run type-check:all -- --incremental false --pretty false` | Nonzero. Final rerun matched all 1,284 inherited diagnostics after normalizing checkout paths and source line positions. Three temporary diagnostics in the new Clerk test double typing were corrected. |
+| `npm run lint -- --format json --output-file <evidence>/eslint.json` | 0. 1,303 files, zero errors, 2,656 warnings. |
+| `npm test -- --runInBand --silent` | 0. 56/56 suites and 252/252 tests. Focused assistant, audit and platform run passed 16/16. |
+| `npm run test:regression` and `npm run test:migrations` | Both 0. 23/23 Node regressions and 15/15 migrations including server-only approval storage. |
+| `node node_modules/jest/bin/jest.js --roots src --runInBand --silent` | 1. 23 inherited failures and 175 passes across 12 suites, matching the Phase 1 input. |
+| `npm run build` | 0. Final production build including route types and standalone emitted successfully. Elapsed 74,148 ms. |
+| `node scripts/evolution/phase-zero-policy-run.mjs phase-one-candidate --phase-one` | 0 twice. Six protected workflow groups and five authorization groups passed. The final repeat used the local fonts from the production build. |
+| `node scripts/evolution/phase-zero-standalone.mjs phase-one-candidate` | 0. Public assets and database health responded, signed-out access behaved as expected, and traced OCR recognized the exact synthetic premium. Standalone readiness 3,125 ms and OCR recognition 193 ms in this sample. |
+| `python -m pip install --target .cache/evolution/phase-one-parser --no-deps --only-binary=:all: --retries 0 --disable-pip-version-check -r services/docling-api/requirements-page-images-test.txt` and `python -S -m unittest discover -s services/docling-api -p 'test_page_images.py' -v` | Both 0. Five isolated worker tests passed. An initial malformed-PDF run exposed a Windows file lock. Reading the bounded multipart object and closing its spool before rendering fixed cleanup and the error response. |
+| `node scripts/evolution/phase-one-restore.mjs phase-one-candidate` | 0. Replayed, backed up, applied, restored and reapplied on a disposable PGlite instance. |
+| `npm audit --omit=dev --audit-level=high --json --fetch-retries=0` and `npm explain --omit=dev` on the affected paths | Registry exit 1 before and after. Reported critical/high changed from 1/13 to 0/12 following the `cross-spawn` and `ws` updates. Prisma skew was removed. Remaining findings block release. |
+| `node --import tsx` with a synthetic chunk canary | 0. The canary appeared in none of the four logger calls while chunking the repeated fixture. |
+
+Machine evidence lives under `.cache/evolution/phase-one-input-evidence` and `.cache/evolution/phase-one-candidate-evidence`. Registry JSON, the final full-type output, and the snapshot manifests live in `.cache/evolution`. The original 14 migration files were preserved.
+
+### Release gates still open
+
+- **A02, P0 release.** Twelve high npm findings remain. The dependency and infrastructure owners need compatibility-verified dispositions. [Triage table](PHASE_ONE.md#advisory-disposition).
+- **A07, P1 data and release.** The fresh migration catalog validated the three legacy constraints in the synthetic fixture. The documented hosted dangling associations, catalog drift and restorable private-storage copy remain UNVERIFIED. No access to a restorable staging copy was established during the run.
+- **Hosted services, P0 release.** Real Clerk claims and refresh, private Supabase objects, signed Inngest delivery, hosted provider status, billing and notifications, Docling model conversion, the Python 3.11 deployment image, live account export and deletion, and Bun install parity remain UNVERIFIED.
+- **A10 and A03.** Retain inherited TypeScript and source Jest failures for Phase 2 and the retrieval quality work for Phase 4.
+
+**Resume after authorization.** Recheck the candidate and current overlays, then start Phase 2 with the release and hosted evidence gates carried forward.

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { getCurrentUser } from '@/lib/auth';
+import { canWriteRecords } from '@/lib/security/access-policy';
 
 export async function requireRecordUser(requireWrite = false) {
   let userId: string | null = null;
@@ -35,7 +36,7 @@ export async function requireRecordUser(requireWrite = false) {
     };
   }
 
-  if (requireWrite && user.role === 'VIEWER') {
+  if (requireWrite && !canWriteRecords(user.role)) {
     return {
       user: null,
       errorResponse: NextResponse.json({ error: 'Write permission required' }, { status: 403 }),

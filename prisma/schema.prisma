@@ -76,6 +76,7 @@ model Organization {
   securityIncidents  SecurityIncident[]
 
   conversations Conversation[]
+  assistantWriteIntents AssistantWriteIntent[]
 
   @@map("organizations")
 }
@@ -132,6 +133,7 @@ model User {
   updatedProfiles Profile[] @relation("ProfileUpdatedBy")
 
   conversations Conversation[]
+  assistantWriteIntents AssistantWriteIntent[]
 
   @@map("users")
 }
@@ -1754,6 +1756,28 @@ model Conversation {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
   @@index([organizationId, userId, updatedAt])
   @@map("conversations")
+}
+
+// Server-owned approvals for native assistant writes.
+model AssistantWriteIntent {
+  id             String    @id @default(uuid())
+  organizationId String
+  actorId        String
+  operation      String
+  payload        Json
+  revisions      Json
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  revokedAt      DateTime?
+  result         Json?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User         @relation(fields: [actorId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, actorId, expiresAt])
+  @@index([actorId])
+  @@map("assistant_write_intents")
 }
 
 // Saved searches are accessed through tenant-scoped server routes only.

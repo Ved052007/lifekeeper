@@ -27,6 +27,7 @@ try {
     await assert.rejects(db.query('SELECT * FROM public.life_readiness_plans LIMIT 1'), error => error.code === '42501');
     await assert.rejects(db.query('SELECT * FROM public.life_evidence_packs LIMIT 1'), error => error.code === '42501');
     await assert.rejects(db.query('SELECT * FROM public.life_evidence_documents LIMIT 1'), error => error.code === '42501');
+    await assert.rejects(db.query('SELECT * FROM public.assistant_write_intents LIMIT 1'), error => error.code === '42501');
     await db.exec('RESET ROLE');
   }
   await db.query('SELECT "processingStartedAt" FROM billing_events LIMIT 1');

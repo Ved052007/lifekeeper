@@ -420,10 +420,7 @@ import {
 import { createAsset, createWarranty, updateAsset } from '@/lib/records/service';
 import { createReminder, listReminders } from '@/lib/reminders/service';
 import { LifeAssistantOrchestrator } from '@/lib/ai/assistant/orchestrator';
-import {
-  executeCreateReminder,
-  executeUpdateRecord,
-} from '@/lib/ai/assistant/tools';
+import { prepareAssistantWrite } from '@/lib/ai/assistant/write-intents';
 import { GET as downloadDocumentGET } from '@/app/api/v1/documents/[id]/download/route';
 import { DELETE as storageDeleteDELETE } from '@/app/api/v1/storage/delete/route';
 import { POST as testConnectionPOST } from '@/app/api/v1/settings/test-connection/route';
@@ -690,44 +687,39 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
 
     // 4. Bob cannot create a reminder linked to Alice's document or asset via AI tool
     await expect(
-      executeCreateReminder(
+      prepareAssistantWrite(
+        { organizationId: BOB_ORG, userId: bobUser.id }, 'create_reminder',
         {
           title: 'Cross-tenant hijack reminder',
-          dueDate: '2026-12-31',
+          dueDate: '2026-12-31T00:00:00Z',
           documentId: receiptDoc.id,
           assetId: macbookAsset.id,
-          confirmed: true,
-        },
-        { organizationId: BOB_ORG, userId: bobUser.id }
+        }
       )
-    ).rejects.toThrow(/not found|access denied/i);
+    ).rejects.toMatchObject({ status: 404 });
 
     // 5. Bob cannot update Alice's asset OR escalate via organizationId mass-assignment
     await expect(
-      executeUpdateRecord(
+      prepareAssistantWrite(
+        { organizationId: BOB_ORG, userId: bobUser.id }, 'update_record',
         {
           recordType: 'asset',
           id: macbookAsset.id,
-          updates: { name: 'Stolen Laptop', organizationId: BOB_ORG },
-          confirmed: true,
-        },
-        { organizationId: BOB_ORG, userId: bobUser.id }
+          updates: { name: 'Synthetic cross-tenant edit' },
+        }
       )
-    ).rejects.toThrow(/not found|access denied/i);
+    ).rejects.toMatchObject({ status: 404 });
 
     // Even Alice updating her own asset cannot tamper with organizationId/userId
-    const aliceMassAssignAttempt = await executeUpdateRecord(
-      {
+    await expect(prepareAssistantWrite(
+      { organizationId: ALICE_ORG, userId: aliceUser.id }, 'update_record', {
         recordType: 'asset',
         id: macbookAsset.id,
         updates: { organizationId: BOB_ORG, userId: bobUser.id, notes: 'Legitimate note update' },
-        confirmed: true,
-      },
-      { organizationId: ALICE_ORG, userId: aliceUser.id }
-    );
-    expect(aliceMassAssignAttempt.status).toBe('COMPLETED');
+      }
+    )).rejects.toMatchObject({ status: 400 });
     expect(store.assets.get(macbookAsset.id).organizationId).toBe(ALICE_ORG);
-    expect(store.assets.get(macbookAsset.id).notes).toBe('Legitimate note update');
+    expect(store.assets.get(macbookAsset.id).notes).not.toBe('Legitimate note update');
 
     // 6. Prefix-collision attack on /api/v1/storage/delete:
     // Alice is org_alice_1; Bob is org_alice_10. Alice must NOT delete org_alice_10/...
