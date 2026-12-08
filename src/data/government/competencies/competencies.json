@@ -1,0 +1,36 @@
+{
+  "services_catalog": {
+    "it_services": {
+      "category": "Information Technology & Cyber",
+      "icon": "💻",
+      "search_tags": ["software", "cloud", "cybersecurity", "it"],
+      "competencies": [
+        {
+          "pscCode": "D302",
+          "name": "IT and Telecom - Systems Development",
+          "keywords": ["software", "development", "engineering", "cloud"],
+          "description": "Custom software development, cloud architecture, and application modernization services."
+        },
+        {
+          "pscCode": "D310",
+          "name": "IT and Telecom - Cyber Security and Data Backup",
+          "keywords": ["cybersecurity", "compliance", "backup", "security"],
+          "description": "Information security operations, risk management, and data protection."
+        }
+      ]
+    },
+    "professional_services": {
+      "category": "Management & Advisory Services",
+      "icon": "📋",
+      "search_tags": ["consulting", "program", "management", "advisory"],
+      "competencies": [
+        {
+          "pscCode": "R408",
+          "name": "Support - Professional: Program Management/Support",
+          "keywords": ["program management", "pmo", "consulting"],
+          "description": "Program management, strategic planning, and operational advisory support."
+        }
+      ]
+    }
+  }
+}

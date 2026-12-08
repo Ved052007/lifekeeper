@@ -1,0 +1,337 @@
+@import '../styles/react-pdf.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Apply the archive palette to workspace surfaces and their portalled controls. */
+body:has(.archive-app) {
+  --background: 40 35% 93%;
+  --foreground: 30 13% 13%;
+  --card: 43 100% 98.6%;
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --primary: 7 38% 33%;
+  --primary-foreground: var(--card);
+  --forest: var(--primary);
+  --forest-foreground: var(--primary-foreground);
+  --muted: 33 27% 90%;
+  --muted-foreground: 30 11% 35%;
+  --secondary: 19 42% 91%;
+  --secondary-foreground: var(--foreground);
+  --accent: var(--secondary);
+  --accent-foreground: var(--foreground);
+  --sage: var(--secondary);
+  --sage-foreground: var(--foreground);
+  --border: 30 22% 78%;
+  --input: 28 13% 48%;
+  --ring: var(--primary);
+  --terracotta: 4 58% 36%;
+  --radius: .5rem;
+}
+
+.dark body:has(.archive-app) {
+  --background: 30 8% 10%;
+  --foreground: 35 44% 92%;
+  --card: 25 10% 14%;
+  --primary: 15 65% 74%;
+  --primary-foreground: 14 32% 14%;
+  --muted: 25 12% 18%;
+  --muted-foreground: 29 24% 73%;
+  --secondary: 13 24% 19%;
+  --border: 27 14% 27%;
+  --input: 28 18% 58%;
+  --terracotta: 8 100% 80%;
+  --terracotta-foreground: var(--primary-foreground);
+}
+
+body:has(.archive-app) :where(a, button, input, select, textarea, summary):focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+.archive-page-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: .875rem 1.5rem;
+  padding-block: .75rem 1.25rem;
+  border-block-end: 1px solid hsl(var(--border));
+}
+
+.archive-page-heading h1 {
+  font-family: var(--font-dm-serif-display), Georgia, serif;
+  font-size: clamp(1.9rem, 3vw, 2.75rem);
+  font-weight: 400;
+  line-height: 1.08;
+  overflow-wrap: anywhere;
+}
+
+.archive-ledger {
+  display: grid;
+  gap: 1px;
+  overflow: clip;
+  border: 1px solid hsl(var(--border));
+  border-block-start: 2px solid hsl(var(--primary));
+  border-radius: 6px;
+  background: hsl(var(--border));
+}
+
+.archive-ledger > * {
+  min-width: 0;
+  background: hsl(var(--card));
+}
+
+.archive-ledger > :is(button, a):is(:hover, [aria-pressed='true']) {
+  background: hsl(var(--accent));
+}
+
+.archive-ledger > :focus-visible { outline-offset: -3px; }
+
+.archive-progress {
+  appearance: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 9999px;
+  background: hsl(var(--muted));
+}
+
+.archive-progress::-webkit-progress-bar { background: hsl(var(--muted)); }
+.archive-progress::-webkit-progress-value { background: hsl(var(--primary)); }
+.archive-progress::-moz-progress-bar { background: hsl(var(--primary)); }
+
+@media (prefers-reduced-motion: reduce) {
+  body:has(.archive-app) :is([role='dialog'], [data-state][data-side]) {
+    animation: none;
+    transition: none;
+  }
+}
+
+/* Image error handling styles */
+.image-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100px;
+  border: 1px dashed hsl(var(--border));
+  border-radius: 6px;
+  background-color: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 14px;
+}
+
+.image-error-placeholder {
+  border: 1px dashed hsl(var(--border));
+  border-radius: 6px;
+  background-color: hsl(var(--muted));
+  padding: 8px;
+  max-width: 100%;
+  height: auto;
+}
+
+/* Smooth scrolling */
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+/* Lifekeeper Scrollbar Styles */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.4);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: hsl(var(--border));
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.6);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: hsl(var(--border)) transparent;
+}
+
+@layer base {
+  :root {
+    /* Lifekeeper Signature Palette */
+    /* Background: #F7F6F2 (warm parchment neutral) */
+    --background: 48 24% 96%;
+    /* Primary Text: #242721 (warm deep charcoal / ebony) */
+    --foreground: 90 8% 14%;
+    /* Surface / Card: #FFFFFF (crisp white) */
+    --card: 0 0% 100%;
+    --card-foreground: 90 8% 14%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 90 8% 14%;
+
+    /* Forest Green: #47634F (Signature Brand Accent) */
+    --primary: 137 17% 33%;
+    --primary-foreground: 0 0% 100%;
+
+    /* Pale Sage: #E8EDE5 (Subtle Tag / Pill / Hover Accent) */
+    --secondary: 98 19% 91%;
+    --secondary-foreground: 90 8% 14%;
+
+    /* Muted Canvas Elements */
+    --muted: 48 15% 93%;
+    /* Secondary Text: #777A72 */
+    --muted-foreground: 83 3% 46%;
+
+    /* Accent */
+    --accent: 98 19% 91%;
+    --accent-foreground: 90 8% 14%;
+
+    /* Forest Accent Explicit */
+    --forest: 137 17% 33%;
+    --forest-foreground: 0 0% 100%;
+
+    /* Pale Sage Explicit */
+    --sage: 98 19% 91%;
+    --sage-foreground: 90 8% 14%;
+
+    /* Terracotta: #B9785C (Warm Secondary Accent / Critical Milestones) */
+    --terracotta: 18 40% 54%;
+    --terracotta-foreground: 0 0% 100%;
+
+    /* Destructive Alert */
+    --destructive: 5 62% 48%;
+    --destructive-foreground: 0 0% 100%;
+
+    /* Border: #E8E6DF (warm hairline boundary) */
+    --border: 47 16% 89%;
+    --input: 47 16% 89%;
+    --ring: 137 17% 33%;
+
+    /* Refined border-radius: 8px base */
+    --radius: 0.5rem;
+  }
+
+  .dark {
+    /* Dark Mode: Deep tactile graphite/charcoal with clear surface hierarchy */
+    --background: 84 8% 8%;
+    --foreground: 48 20% 95%;
+    --card: 84 7% 11.5%;
+    --card-foreground: 48 20% 95%;
+    --popover: 84 7% 13.5%;
+    --popover-foreground: 48 20% 95%;
+
+    /* Forest Green (rich, accessible for both button fills and text accents in dark mode) */
+    --primary: 142 28% 41%;
+    --primary-foreground: 0 0% 100%;
+
+    /* Pale Sage in Dark Mode */
+    --secondary: 132 14% 17%;
+    --secondary-foreground: 132 22% 88%;
+
+    --muted: 84 6% 15.5%;
+    --muted-foreground: 84 5% 65%;
+
+    --accent: 132 14% 17%;
+    --accent-foreground: 132 22% 88%;
+
+    --forest: 142 28% 41%;
+    --forest-foreground: 0 0% 100%;
+
+    --sage: 132 14% 17%;
+    --sage-foreground: 132 22% 88%;
+
+    --terracotta: 18 56% 62%;
+    --terracotta-foreground: 84 8% 8%;
+
+    --destructive: 5 65% 56%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 84 6% 20%;
+    --input: 84 6% 22%;
+    --ring: 142 28% 45%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    letter-spacing: -0.011em;
+  }
+
+  /* Editorial Typography Scale */
+  h1, .font-editorial {
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1 {
+    @apply font-serif text-4xl lg:text-5xl tracking-tight text-foreground font-normal leading-[1.12];
+    text-wrap: balance;
+  }
+  h2 {
+    @apply font-serif text-2xl lg:text-3xl tracking-tight text-foreground font-normal leading-[1.2];
+    text-wrap: balance;
+  }
+  h3 {
+    @apply font-sans text-xl lg:text-2xl font-semibold tracking-tight text-foreground;
+  }
+  h4 {
+    @apply font-sans text-lg font-medium tracking-tight text-foreground;
+  }
+  h5 {
+    @apply font-sans text-base font-medium text-foreground;
+  }
+  h6 {
+    @apply font-sans text-sm font-medium text-muted-foreground uppercase tracking-wider;
+  }
+}
+
+@layer components {
+  /* Editorial card container */
+  .lifekeeper-card {
+    @apply bg-card text-card-foreground rounded-xl border border-border shadow-card transition-all duration-150;
+  }
+
+  .lifekeeper-card:hover {
+    @apply shadow-elevated;
+  }
+
+  /* Consistent native select control */
+  .lifekeeper-select {
+    @apply h-9 rounded-md border border-border bg-card px-2.5 text-xs text-foreground shadow-subtle transition-colors hover:border-forest/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-forest/30 cursor-pointer;
+  }
+
+  /* Subtle hairline section divider */
+  .hairline-divider {
+    @apply border-t border-border/80 my-6;
+  }
+
+  /* Editorial label */
+  .editorial-tag {
+    @apply inline-flex items-center text-[11px] font-medium tracking-wider uppercase text-forest;
+  }
+
+  .container {
+    @apply mx-auto max-w-7xl px-4 sm:px-6 lg:px-8;
+  }
+}

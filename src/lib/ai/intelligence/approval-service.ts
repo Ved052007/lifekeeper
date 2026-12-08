@@ -1,0 +1,383 @@
+import { prisma } from '@/lib/db';
+import {
+  DocumentClassification,
+  ExtractedIntelligence,
+  ApproveIntelligenceInput,
+} from './types';
+import { DocumentType, WorkflowStatus, LifeCategory } from '@prisma/client';
+
+/**
+ * Map DocumentIntelligence classification to Prisma DocumentType
+ */
+export function mapClassificationToDocumentType(classification: DocumentClassification): DocumentType {
+  switch (classification) {
+    case 'INVOICE':
+    case 'BILL':
+      return DocumentType.TAXES_FINANCE;
+    case 'RECEIPT':
+    case 'WARRANTY':
+      return DocumentType.RECEIPTS_WARRANTIES;
+    case 'INSURANCE':
+      return DocumentType.INSURANCE;
+    case 'CONTRACT':
+      return DocumentType.CONTRACT;
+    case 'TRAVEL':
+      return DocumentType.FAMILY_IDENTITY;
+    case 'OTHER':
+    default:
+      return DocumentType.OTHER;
+  }
+}
+
+/**
+ * Map DocumentIntelligence classification to Prisma LifeCategory
+ */
+export function mapClassificationToLifeCategory(classification: DocumentClassification): LifeCategory {
+  switch (classification) {
+    case 'INVOICE':
+    case 'BILL':
+      return LifeCategory.TAXES_FINANCE;
+    case 'RECEIPT':
+    case 'WARRANTY':
+      return LifeCategory.RECEIPTS_WARRANTIES;
+    case 'INSURANCE':
+      return LifeCategory.INSURANCE;
+    case 'CONTRACT':
+      return LifeCategory.LEGAL_ESTATE;
+    case 'TRAVEL':
+      return LifeCategory.FAMILY_IDENTITY;
+    case 'OTHER':
+    default:
+      return LifeCategory.PERSONAL;
+  }
+}
+
+/**
+ * Save initial document intelligence extraction result to database
+ */
+export async function saveDocumentIntelligence(
+  documentId: string,
+  intelligence: ExtractedIntelligence
+) {
+  const document = await prisma.document.findUnique({
+    where: { id: documentId },
+    select: { id: true, analysis: true, documentType: true },
+  });
+
+  if (!document) {
+    throw new Error(`Document not found: ${documentId}`);
+  }
+
+  const existingAnalysis =
+    document.analysis && typeof document.analysis === 'object'
+      ? (document.analysis as Record<string, unknown>)
+      : {};
+
+  const mappedType = mapClassificationToDocumentType(intelligence.classification.value);
+
+  return prisma.document.update({
+    where: { id: documentId },
+    data: {
+      analysis: {
+        ...existingAnalysis,
+        intelligence,
+      },
+      documentType: mappedType,
+      summary: intelligence.summary || undefined,
+      workflowStatus: WorkflowStatus.REVIEW,
+    },
+  });
+}
+
+/**
+ * Approve document intelligence, persist user corrections, and provision linked personal records
+ */
+export async function approveDocumentIntelligence(
+  documentId: string,
+  organizationId: string,
+  userId: string,
+  input: ApproveIntelligenceInput
+) {
+  const document = await prisma.document.findFirst({
+    where: { id: documentId, organizationId, deletedAt: null },
+  });
+
+  if (!document) {
+    throw new Error('Document not found or access denied');
+  }
+
+  const existingAnalysis =
+    document.analysis && typeof document.analysis === 'object'
+      ? (document.analysis as Record<string, any>)
+      : {};
+
+  const existingIntel: ExtractedIntelligence = existingAnalysis.intelligence || {};
+
+  // Merge approved and edited values
+  const classification = input.classification || existingIntel.classification?.value || 'OTHER';
+  const issuer = input.issuer !== undefined ? input.issuer : existingIntel.issuer?.value ?? null;
+  const vendor = input.vendor !== undefined ? input.vendor : existingIntel.vendor?.value ?? null;
+  const documentDate = input.documentDate !== undefined ? input.documentDate : existingIntel.documentDate?.value ?? null;
+  const amount = input.amount !== undefined ? input.amount : existingIntel.amount?.value ?? null;
+  const currency = input.currency !== undefined ? input.currency : existingIntel.currency?.value ?? 'USD';
+  const dueDate = input.dueDate !== undefined ? input.dueDate : existingIntel.dueDate?.value ?? null;
+  const expirationDate = input.expirationDate !== undefined ? input.expirationDate : existingIntel.expirationDate?.value ?? null;
+  const renewalDate = input.renewalDate !== undefined ? input.renewalDate : existingIntel.renewalDate?.value ?? null;
+  const warrantyDuration = input.warrantyDuration !== undefined ? input.warrantyDuration : existingIntel.warrantyDuration?.value ?? null;
+  const invoiceNumber = input.invoiceNumber !== undefined ? input.invoiceNumber : existingIntel.invoiceNumber?.value ?? null;
+  const policyNumber = input.policyNumber !== undefined ? input.policyNumber : existingIntel.policyNumber?.value ?? null;
+  const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
+  const summary = input.summary || existingIntel.summary || '';
+
+  const now = new Date().toISOString();
+
+  // 1. Provision LifeReminder if due date or renewal date exists
+  let createdReminder = null;
+  if (input.createReminder !== false) {
+    const targetDate = dueDate || renewalDate || expirationDate;
+    if (targetDate) {
+      try {
+        const parsedDate = new Date(targetDate);
+        if (!isNaN(parsedDate.getTime())) {
+          const isDue = Boolean(dueDate);
+          const reminderTitle = isDue
+            ? `Pay ${issuer || vendor || 'Bill'}${amount ? `: $${amount.toFixed(2)}` : ''}`
+            : `${issuer || vendor || 'Document'} ${renewalDate ? 'Renewal' : 'Expiration'}`;
+
+          createdReminder = await prisma.lifeReminder.create({
+            data: {
+              organizationId,
+              userId,
+              documentId,
+              title: reminderTitle,
+              description: `${classification} record (${invoiceNumber || policyNumber || document.name})`,
+              category: mapClassificationToLifeCategory(classification),
+              dueDate: parsedDate,
+              priority: isDue ? 'HIGH' : 'MEDIUM',
+              status: 'UPCOMING',
+              extractedMetadata: {
+                invoiceNumber,
+                policyNumber,
+                amount,
+                currency,
+                issuer,
+                vendor,
+                approvedAt: now,
+              },
+            },
+          });
+        }
+      } catch (reminderErr) {
+        console.error('Failed to create life reminder:', reminderErr);
+      }
+    }
+  }
+
+  // 2. Provision LifeAsset if insurance, warranty, or valuable asset
+  let createdAsset = null;
+  if (input.createAsset !== false) {
+    if (classification === 'INSURANCE' || classification === 'WARRANTY' || (amount && amount > 500)) {
+      try {
+        const assetName =
+          classification === 'INSURANCE'
+            ? `${issuer || 'Insurance'} Policy`
+            : classification === 'WARRANTY'
+            ? `${vendor || issuer || 'Product'} Warranty`
+            : `${issuer || vendor || 'Valued'} Purchase`;
+
+        createdAsset = await prisma.lifeAsset.create({
+          data: {
+            organizationId,
+            userId,
+            name: assetName,
+            category: mapClassificationToLifeCategory(classification),
+            identifier: policyNumber || invoiceNumber || null,
+            estimatedValue: amount || null,
+            currency: currency || 'USD',
+            metadata: {
+              warrantyDuration,
+              terms: relevantTerms,
+              issuer,
+              vendor,
+              documentDate,
+              documentId,
+              approvedAt: now,
+            },
+          },
+        });
+      } catch (assetErr) {
+        console.error('Failed to create life asset:', assetErr);
+      }
+    }
+  }
+
+  // Build the updated intelligence object
+  const updatedIntelligence: ExtractedIntelligence = {
+    ...existingIntel,
+    classification: {
+      value: classification,
+      confidence: 1.0,
+      sourceText: existingIntel.classification?.sourceText || null,
+      isEdited: classification !== existingIntel.classification?.value,
+    },
+    issuer: {
+      value: issuer,
+      confidence: 1.0,
+      sourceText: existingIntel.issuer?.sourceText || null,
+      isEdited: issuer !== existingIntel.issuer?.value,
+    },
+    vendor: {
+      value: vendor,
+      confidence: 1.0,
+      sourceText: existingIntel.vendor?.sourceText || null,
+      isEdited: vendor !== existingIntel.vendor?.value,
+    },
+    documentDate: {
+      value: documentDate,
+      confidence: 1.0,
+      sourceText: existingIntel.documentDate?.sourceText || null,
+      isEdited: documentDate !== existingIntel.documentDate?.value,
+    },
+    amount: {
+      value: amount,
+      confidence: 1.0,
+      sourceText: existingIntel.amount?.sourceText || null,
+      isEdited: amount !== existingIntel.amount?.value,
+    },
+    currency: {
+      value: currency,
+      confidence: 1.0,
+      sourceText: existingIntel.currency?.sourceText || null,
+      isEdited: currency !== existingIntel.currency?.value,
+    },
+    dueDate: {
+      value: dueDate,
+      confidence: 1.0,
+      sourceText: existingIntel.dueDate?.sourceText || null,
+      isEdited: dueDate !== existingIntel.dueDate?.value,
+    },
+    expirationDate: {
+      value: expirationDate,
+      confidence: 1.0,
+      sourceText: existingIntel.expirationDate?.sourceText || null,
+      isEdited: expirationDate !== existingIntel.expirationDate?.value,
+    },
+    renewalDate: {
+      value: renewalDate,
+      confidence: 1.0,
+      sourceText: existingIntel.renewalDate?.sourceText || null,
+      isEdited: renewalDate !== existingIntel.renewalDate?.value,
+    },
+    warrantyDuration: {
+      value: warrantyDuration,
+      confidence: 1.0,
+      sourceText: existingIntel.warrantyDuration?.sourceText || null,
+      isEdited: warrantyDuration !== existingIntel.warrantyDuration?.value,
+    },
+    invoiceNumber: {
+      value: invoiceNumber,
+      confidence: 1.0,
+      sourceText: existingIntel.invoiceNumber?.sourceText || null,
+      isEdited: invoiceNumber !== existingIntel.invoiceNumber?.value,
+    },
+    policyNumber: {
+      value: policyNumber,
+      confidence: 1.0,
+      sourceText: existingIntel.policyNumber?.sourceText || null,
+      isEdited: policyNumber !== existingIntel.policyNumber?.value,
+    },
+    relevantTerms: {
+      value: relevantTerms,
+      confidence: 1.0,
+      sourceText: existingIntel.relevantTerms?.sourceText || null,
+      isEdited: JSON.stringify(relevantTerms) !== JSON.stringify(existingIntel.relevantTerms?.value),
+    },
+    summary,
+    extractionStatus: 'SUCCESS',
+    reviewStatus: 'APPROVED',
+    reviewedAt: now,
+    reviewedBy: userId,
+    rejectionReason: null,
+    linkedReminderId: createdReminder?.id || existingIntel.linkedReminderId || null,
+    linkedReminderTitle: createdReminder?.title || existingIntel.linkedReminderTitle || null,
+    linkedAssetId: createdAsset?.id || existingIntel.linkedAssetId || null,
+    linkedAssetName: createdAsset?.name || existingIntel.linkedAssetName || null,
+  };
+
+  const updatedDoc = await prisma.document.update({
+    where: { id: documentId },
+    data: {
+      workflowStatus: WorkflowStatus.APPROVED,
+      documentType: mapClassificationToDocumentType(classification),
+      summary,
+      assetId: createdAsset?.id || document.assetId,
+      analysis: {
+        ...existingAnalysis,
+        intelligence: updatedIntelligence,
+      },
+    },
+    include: {
+      asset: true,
+      lifeReminders: true,
+    },
+  });
+
+  return {
+    success: true,
+    document: updatedDoc,
+    intelligence: updatedIntelligence,
+    createdReminder,
+    createdAsset,
+  };
+}
+
+/**
+ * Reject document intelligence and record reason
+ */
+export async function rejectDocumentIntelligence(
+  documentId: string,
+  organizationId: string,
+  userId: string,
+  reason?: string
+) {
+  const document = await prisma.document.findFirst({
+    where: { id: documentId, organizationId, deletedAt: null },
+  });
+
+  if (!document) {
+    throw new Error('Document not found or access denied');
+  }
+
+  const existingAnalysis =
+    document.analysis && typeof document.analysis === 'object'
+      ? (document.analysis as Record<string, any>)
+      : {};
+
+  const existingIntel: ExtractedIntelligence = existingAnalysis.intelligence || {};
+  const now = new Date().toISOString();
+
+  const updatedIntelligence: ExtractedIntelligence = {
+    ...existingIntel,
+    reviewStatus: 'REJECTED',
+    reviewedAt: now,
+    reviewedBy: userId,
+    rejectionReason: reason || 'Rejected by user',
+  };
+
+  const updatedDoc = await prisma.document.update({
+    where: { id: documentId },
+    data: {
+      workflowStatus: WorkflowStatus.REJECTED,
+      analysis: {
+        ...existingAnalysis,
+        intelligence: updatedIntelligence,
+      },
+    },
+  });
+
+  return {
+    success: true,
+    document: updatedDoc,
+    intelligence: updatedIntelligence,
+  };
+}
