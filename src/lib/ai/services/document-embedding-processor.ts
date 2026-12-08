@@ -1,5 +1,6 @@
 import type { EmbeddingDocument } from './embedding-document';
 import { jsonObject, processingSnapshot, updateProcessingDocument } from '@/lib/documents/processing-state';
+import { createHash } from 'node:crypto';
 /**
  * Document Embedding Processor
  *
@@ -44,25 +45,21 @@ export class DocumentEmbeddingProcessor {
     document: EmbeddingDocument,
     options: ProcessingOptions = {}
   ): Promise<ProcessingResult> {
-    console.log(`🔍 Processing document:`, {
-      id: document.id,
-      name: document.name,
-      documentType: document.documentType,
-      tags: document.tags,
-      organizationId: document.organizationId,
-      extractedTextLength: document.extractedText?.length || 0,
-      contentSectionsCount: Array.isArray(jsonObject(document.content).sections) ? (jsonObject(document.content).sections as unknown[]).length : 0,
-      hasEmbeddings: !!document.embeddings
-    })
-    console.log(`⚙️ Processing options:`, options)
-
     const startTime = Date.now()
 
     try {
+      const generation = jsonObject(jsonObject(document.content).capture).generation;
+      if (processingSnapshot(document.processing).capture === true || typeof generation === 'string') {
+        const source = typeof generation === 'string' && await prisma.documentCapture.findFirst({
+          where: { id: generation, organizationId: document.organizationId, documentId: document.id, state: 'DONE', sourceHash: { not: null } },
+          select: { textHash: true },
+        });
+        const hash = document.extractedText && createHash('sha256').update(document.extractedText).digest('hex');
+        if (!source || !hash || source.textHash !== hash) throw new Error('Verified capture evidence is required before indexing');
+      }
       // Check if embeddings already exist
       if (!options.forceReprocess && document.embeddings) {
         const embeddings = document.embeddings as DocumentEmbeddings
-        console.log(`🔍 Existing embeddings found:`, embeddings)
         if (!(embeddings as any).partialFailure && embeddings.chunks && embeddings.chunks.length === embeddings.totalChunks) {
           console.log(`⏭️ Skipping processing - ${embeddings.chunks.length} embeddings already exist (use forceReprocess=true to regenerate)`)
           return {
@@ -80,7 +77,6 @@ export class DocumentEmbeddingProcessor {
 
       // Extract text content
       const textContent = this.extractTextContent(document)
-      console.log(`📝 Extracted text content (${textContent.length} chars):`, textContent.substring(0, 500) + (textContent.length > 500 ? '...' : ''))
       if (!textContent || textContent.trim().length === 0) {
         throw new Error('No text content to process')
       }

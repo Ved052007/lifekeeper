@@ -3,7 +3,10 @@ export interface FileProcessingOptions {
   extractMetadata?: boolean;
   timeout?: number;
   preserveFormatting?: boolean;
+  recordPages?: boolean;
 }
+
+export type RecordedPage = { page: number; start: number; end: number };
 
 export interface OcrResultEntry {
   engine: 'tesseract.js' | 'docling' | 'pdf-parse';
@@ -26,6 +29,7 @@ export interface FileProcessingResult {
     isScannedPdf?: boolean;
     needsVisionOcr?: boolean;
     ocrStatus?: 'completed' | 'empty' | 'failed' | 'not-needed';
+    recordedPages?: RecordedPage[];
     [key: string]: unknown;
   };
   processing?: {
@@ -177,15 +181,42 @@ class ServerFileProcessor {
         let pdfParseError: string | undefined;
         try {
           const { default: pdfParse } = await import('pdf-parse/lib/pdf-parse.js');
+          const pages: RecordedPage[] = [];
+          let recordedText = '';
+          const pageOptions = options.recordPages ? {
+            async pagerender(page: {
+              pageNumber: number;
+              getTextContent(): Promise<{ items: { str: string; transform: number[] }[] }>;
+            }) {
+              const { items } = await page.getTextContent();
+              let lastY: number | undefined;
+              const lines: string[] = [];
+              for (const item of items) {
+                const y = item.transform[5];
+                if (lastY === undefined || lastY !== y) lines.push(item.str);
+                else lines[lines.length - 1] += item.str;
+                lastY = y;
+              }
+              const separator = recordedText.length ? '\n\n' : '';
+              const start = recordedText.length + separator.length;
+              const value = lines.join('\n').trim().slice(0, Math.max(0, maxLen - start));
+              if (value) {
+                recordedText += separator + value.trimEnd();
+                pages.push({ page: page.pageNumber, start, end: recordedText.length });
+              }
+              return '';
+            },
+          } : undefined;
           // The bundled PDF.js uses typed-array slice semantics while reading streams.
-          const parsed = await withTimeout(pdfParse(new Uint8Array(buffer)), timeoutMs, 'PDF text extraction');
-          text = (parsed?.text || '').trim();
+          const parsed = await withTimeout(pdfParse(new Uint8Array(buffer), pageOptions), timeoutMs, 'PDF text extraction');
+          text = options.recordPages ? recordedText : (parsed?.text || '').trim();
+          if (pages.length) metadata.recordedPages = pages;
           metadata.pages = parsed?.numpages;
           metadata.info = parsed?.info;
           method = 'pdf-parse';
         } catch (pdfErr) {
           pdfParseError = pdfErr instanceof Error ? pdfErr.message : 'PDF parsing failed';
-          console.warn('PDF parsing failed:', pdfErr);
+          console.warn('PDF parsing failed');
           text = '';
           method = 'pdf-parse-failed';
         }
@@ -195,6 +226,7 @@ class ServerFileProcessor {
           console.warn('Detected raw binary stream in PDF text output, discarding binary garbage');
           text = '';
           method = 'pdf-binary-rejected';
+          delete metadata.recordedPages;
         }
 
         // Detect scanned / image-only PDFs (very low text yield) and attempt Docling OCR if enabled
@@ -213,6 +245,7 @@ class ServerFileProcessor {
             if (doclingRes.success && doclingRes.content && !isLikelyBinaryGarbage(doclingRes.content)) {
               text = doclingRes.content.trim();
               method = 'docling-ocr';
+              delete metadata.recordedPages;
               metadata.ocrStatus = 'completed';
               metadata.tables = doclingRes.tables || [];
               metadata.ocrResults.push({
@@ -357,7 +390,7 @@ class ServerFileProcessor {
           }
         } catch (ocrErr) {
           const errMessage = ocrErr instanceof Error ? ocrErr.message : 'Image OCR failed';
-          console.warn('Image OCR failed:', errMessage);
+          console.warn('Image OCR failed');
           text = '';
           method = 'tesseract-ocr-failed';
           metadata.needsVisionOcr = true;

@@ -7,6 +7,7 @@ import {
 } from './types';
 import { isLegacyOcrPlaceholder, isLikelyBinaryGarbage } from '@/lib/file-processing';
 import { findSourceExcerpt } from '@/lib/documents/source-evidence';
+import { expiryDateTerms, recordedDate } from '@/lib/documents/recorded-terms';
 
 interface ExtractionOptions {
   model?: string;
@@ -691,6 +692,7 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     policyNumberConfidence = 0.93;
   }
 
+  const expiry = recordedDate(text, expiryDateTerms);
   // 11. Summary
   const summary = `${classification} from ${vendor || 'vendor'} for ${relevantTerms[0] || 'service'} totaling ${currency} ${amount != null ? amount.toFixed(2) : '0.00'}${renewalDate ? ` renewing on ${renewalDate}` : ''}.`;
 
@@ -716,9 +718,9 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     dueDate,
     dueDateSource,
     dueDateConfidence,
-    expirationDate: null,
-    expirationDateSource: null,
-    expirationDateConfidence: 0,
+    expirationDate: expiry?.value ?? null,
+    expirationDateSource: expiry?.excerpt ?? null,
+    expirationDateConfidence: expiry ? 0.94 : 0,
     renewalDate,
     renewalDateSource,
     renewalDateConfidence,
@@ -900,8 +902,8 @@ Return a valid JSON object with EXACTLY these property names:
       });
 
       if (!response.ok) {
-        const errorBody = await response.text();
-        lastError = new Error(`Model ${model} returned HTTP ${response.status}: ${errorBody.slice(0, 140)}`);
+        await response.body?.cancel().catch(() => undefined);
+        lastError = new Error(`Model ${model} returned HTTP ${response.status}`);
         console.warn(`[GEMINI] ${lastError.message}`);
         continue;
       }
@@ -921,7 +923,7 @@ Return a valid JSON object with EXACTLY these property names:
       return parsed;
     } catch (err) {
       lastError = err instanceof Error ? err : new Error(String(err));
-      console.warn(`[GEMINI] Attempt with ${model} failed:`, lastError.message);
+      console.warn(`[GEMINI] Attempt with ${model} failed`);
     }
   }
 
@@ -999,7 +1001,7 @@ export async function extractDocumentIntelligence(
       modelUsed = 'google-gemini-intelligence';
     } catch (aiError) {
       const aiErrMsg = aiError instanceof Error ? aiError.message : 'Multimodal AI extraction failed';
-      console.warn('[INTELLIGENCE] AI call failed:', aiErrMsg);
+      console.warn('[INTELLIGENCE] AI call failed');
 
       // Never return fake SUCCESS on an unreadable scanned PDF / image when AI Vision OCR failed
       if (cleanText.length < 10) {

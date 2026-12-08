@@ -7,6 +7,7 @@ import { scoreDocument } from './score-document';
 import { vectorizeDocument } from './vectorize-document';
 import { processInbox } from './process-inbox';
 import { scanWorkspaceInsights } from './scan-insights';
+import { reconcileDocumentCaptures } from './reconcile-captures';
 
 export const inngestFunctions = [
   processDocumentBasic,
@@ -18,4 +19,5 @@ export const inngestFunctions = [
   processScheduledReminders,
   processInbox,
   scanWorkspaceInsights,
+  reconcileDocumentCaptures,
 ];

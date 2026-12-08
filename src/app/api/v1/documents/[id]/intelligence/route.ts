@@ -5,9 +5,12 @@ import { prisma } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { extractDocumentIntelligence } from '@/lib/ai/intelligence/extractor';
 import { saveDocumentIntelligence } from '@/lib/ai/intelligence/approval-service';
+import { CaptureError, requestVaultCapture } from '@/lib/documents/capture';
+import { processingSnapshot } from '@/lib/documents/processing-state';
 import { downloadFileWithFallback } from '@/lib/storage/path-utils';
 import { fileProcessor, isLegacyOcrPlaceholder, isLikelyBinaryGarbage } from '@/lib/file-processing';
 import { checkRateLimit, rateLimitConfigs } from '@/lib/rate-limit';
+import { canAccessDocument } from '@/lib/security/access-policy';
 
 export async function GET(
   request: NextRequest,
@@ -20,7 +23,7 @@ export async function GET(
     }
 
     const user = await getCurrentUser();
-    if (!user) {
+    if (!user || user.deletedAt || user.organization?.deletedAt) {
       return NextResponse.json({ error: 'Account unavailable' }, { status: 403 });
     }
 
@@ -35,6 +38,24 @@ export async function GET(
 
     if (!document) {
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+    }
+    if (!canAccessDocument(user, document, 'READ')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    const generation = request.nextUrl.searchParams.get('generation');
+    if (generation !== null) {
+      const headers = { 'Cache-Control': 'private, no-store' };
+      if (['ARCHIVED', 'REJECTED'].includes(document.workflowStatus)) {
+        return NextResponse.json({ error: 'Evidence snapshot not found' }, { status: 404, headers });
+      }
+      const snapshot = await prisma.documentCapture.findFirst({
+        where: {
+          ...(generation === 'latest' ? {} : { id: generation }),
+          documentId: id, organizationId: user.organizationId, state: { in: ['DONE', 'FAILED'] },
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select: { id: true, text: true, textHash: true, evidence: true, createdAt: true },
+      });
+      if (!snapshot?.evidence) return NextResponse.json({ error: 'Evidence snapshot not found' }, { status: 404, headers });
+      return NextResponse.json({ snapshot }, { headers });
     }
 
     const analysis = (document.analysis && typeof document.analysis === 'object')
@@ -77,6 +98,9 @@ export async function POST(
     if (!user) {
       return NextResponse.json({ error: 'Account unavailable' }, { status: 403 });
     }
+    if (user.role === 'VIEWER' || user.deletedAt || user.organization?.deletedAt) {
+      return NextResponse.json({ error: 'Write permission required' }, { status: 403 });
+    }
 
     const rateLimit = await checkRateLimit(request, rateLimitConfigs.ai, 'document-intelligence');
     if (!rateLimit.success) {
@@ -94,6 +118,10 @@ export async function POST(
 
     if (!document) {
       return NextResponse.json({ error: 'Document not found' }, { status: 404 });
+    }
+    if (processingSnapshot(document.processing).capture === true) {
+      const runId = await requestVaultCapture(id, user.organizationId);
+      return NextResponse.json({ success: true, documentId: id, queued: true, runId }, { status: 202 });
     }
 
     let text = document.extractedText?.trim() || '';
@@ -160,6 +188,7 @@ export async function POST(
       intelligence,
     });
   } catch (error) {
+    if (error instanceof CaptureError) return NextResponse.json({ error: error.message }, { status: error.status });
     console.error('Error in POST /api/v1/documents/[id]/intelligence:', error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Internal server error' },

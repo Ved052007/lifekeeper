@@ -150,3 +150,19 @@ Machine evidence lives under `.cache/evolution/phase-one-input-evidence` and `.c
 Raw evidence remains under the isolated `.cache/evolution/phase-two-*-evidence` directories. Hosted traffic to retired endpoints, real media-provider generation, and production and backup checks listed in Phase 1 remain unverified. Keep the inherited full-tree diagnostics visible. They cluster in shared AI test utilities, audit examples and validation, and other retained modules. No changes to stored data or queue event names.
 
 **Resume after authorization.** Start Phase 3 from the checkpoint and current working overlays. Unify capture paths and make dispatch durable. Replay the protected policy flow, Phase 1 controls, legacy document and retirement checks, and both configured test roots. Keep dependency, hosted and whole-tree TypeScript gaps open until verified.
+
+## Implementation Phase 3
+
+**PASSED for isolated capture, recovery and evidence verification. Production release remains BLOCKED.** [Capture architecture, recovery and release notes](PHASE_THREE.md). Started from `d1ae521` with the existing overlays. The document upload refactor keeps the pending 255-character title cap staged. Opaque storage keys and the authenticated download URL carry forward the other pending upload hardening. Unrelated staged and unstaged changes remain separate.
+
+| Command or check | Observed outcome |
+| --- | --- |
+| `node scripts/evolution/phase-zero-snapshot.mjs phase-three-input` and offline `npm ci` | Candidate created and dependencies installed from the working lock. Changed files and the final replay helper were refreshed and hashed. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-three-input prepare` | The sandboxed Prisma engine download failed. The authorized retry generated Prisma 6.19.3 and Next route types. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-three-input build` and `phase-zero-standalone.mjs phase-three-input` | Final build and standalone smoke passed. Build emitted 157 static pages. The regular signed-out boundaries, asset responses, database health, four traced OCR WASM assets and exact offline OCR text were verified. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-three-input checks` | Build-scope types passed. Lint returned zero errors and 2,248 warnings. The configured Jest run passed all 442 tests, the separate source suite passed 189, the Node suite passed 23 and all 16 migrations replayed. Whole-tree TypeScript retained 465 diagnostics and exit 2, so the aggregate checks command returned 1. |
+| `node scripts/evolution/phase-zero-policy-run.mjs phase-three-input --phase-three` | The initial replay reached Vault capture but exposed a missing expiry field in the fallback extractor. After wiring the existing exact-date reader into extraction and updating the outdated authorization assertion in Jest, the final replay exited 0. It passed prior user workflows and the new capture, OCR, recovery, generation and erasure checks. |
+
+Machine evidence is under `.cache/evolution/phase-three-input-evidence`. Real Supabase original storage and cleanup, signed hosted delivery, provider behavior when a call is interrupted before commit, and the inherited release gates remain open. No migration ran against the configured user database.
+
+**Resume after authorization.** Start Phase 4 from the reviewed checkpoint and working overlays. Reproduce A03, then use the verified capture generation and spans as the grounding baseline. Preserve the protected Phase 0–3 fixtures. Carry forward the 12 high dependency findings from Phase 2, 465 full-tree diagnostics, and hosted release gates.

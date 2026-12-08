@@ -1,7 +1,6 @@
-import { createHash } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { inngest } from '@/lib/inngest/client';
+import { dispatchCapture, enqueueCapture } from '@/lib/documents/capture-jobs';
 import { jsonObject, processingSnapshot, processingTransition, processingTransaction } from '@/lib/documents/processing-state';
 import { ExtractedIntelligenceSchema } from '@/lib/ai/intelligence/types';
 import { mapClassificationToDocumentType } from '@/lib/ai/intelligence/approval-service';
@@ -11,12 +10,7 @@ import { inboxSuggestions, type InboxReview } from './contracts';
 import { policyVehicle, policyVersions } from '@/lib/documents/policy-versions';
 import { connectGraphItems } from '@/lib/life-graph/service';
 
-export const inboxEvent = 'document/inbox.requested';
 const prefix = 'inbox_';
-
-export function inboxDocumentId(organizationId: string, bytes: Buffer) {
-  return prefix + createHash('sha256').update(organizationId).update('\0').update(bytes).digest('hex');
-}
 
 export class InboxError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
@@ -24,27 +18,6 @@ export class InboxError extends Error {
 
 export function inboxScope(organizationId: string, id?: string): Prisma.DocumentWhereInput {
   return { id: { startsWith: prefix, ...(id && { equals: id }) }, organizationId, deletedAt: null };
-}
-
-export async function sendInboxRun(documentId: string, organizationId: string, runId: string) {
-  try {
-    await inngest.send({ name: inboxEvent, id: runId, data: { documentId, organizationId, runId } });
-  } catch {
-    await setInboxFailure(documentId, organizationId, runId, 'The processing queue is unavailable. Retry from the inbox.', true);
-  }
-}
-
-export async function setInboxFailure(id: string, organizationId: string, runId: string, error: string, queuedOnly = false) {
-  await processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
-    const doc = await tx.document.findFirst({ where: inboxScope(organizationId, id), select: { processing: true } });
-    if (!doc) return;
-    const current = processingSnapshot(doc.processing);
-    if (current.runId !== runId || (current.currentStatus !== 'QUEUED' && (queuedOnly || current.currentStatus !== 'PROCESSING'))) return;
-    await tx.document.update({
-      where: { id, organizationId, deletedAt: null },
-      data: { processing: processingTransition(current, 'FAILED', error) as unknown as Prisma.InputJsonObject },
-    });
-  });
 }
 
 export async function getInbox(organizationId: string, id?: string, before?: string) {
@@ -126,10 +99,12 @@ export async function reviewInbox(id: string, organizationId: string, userId: st
     if (doc.workflowStatus === 'ARCHIVED') throw new InboxError('Restore the document before reviewing it', 409);
 
     if (input.action === 'retry') {
-      if (processing.currentStatus === 'QUEUED' && processing.runId) return { status: 'QUEUED', runId: processing.runId };
-      if (!['FAILED', 'CANCELLED'].includes(processing.currentStatus)) throw new InboxError('This document cannot be retried yet', 409);
-      const queued = processingTransition(processing, 'QUEUED', null, { currentStep: 'Waiting for extraction' });
-      await tx.document.update({ where, data: { processing: queued as unknown as Prisma.InputJsonObject } });
+      const alreadyQueued = processing.currentStatus === 'QUEUED' && processing.runId;
+      if (!alreadyQueued && !['FAILED', 'CANCELLED'].includes(processing.currentStatus)) throw new InboxError('This document cannot be retried yet', 409);
+      const queued = alreadyQueued ? processing : processingTransition(processing, 'QUEUED', null, { capture: true, currentStep: 'Waiting for extraction' });
+      if (!alreadyQueued) await tx.document.update({ where, data: { processing: queued as unknown as Prisma.InputJsonObject } });
+      const previous = processing.runId ? await tx.documentCapture.findUnique({ where: { id: processing.runId }, select: { sourceHash: true } }) : null;
+      await enqueueCapture(tx, { id: queued.runId!, targetId: id, organizationId, mode: 'inbox', sourceHash: previous?.sourceHash });
       return { status: 'QUEUED', runId: queued.runId };
     }
 
@@ -200,13 +175,13 @@ export async function reviewInbox(id: string, organizationId: string, userId: st
         ...(asset && { assetId: asset.id }),
         analysis: {
           ...analysis,
-          inbox: { decision: 'APPROVED', confirmed: input, reviewedAt, reviewedBy: userId },
+          inbox: { decision: 'APPROVED', confirmed: input, sourceGeneration: processing.runId, reviewedAt, reviewedBy: userId },
           intelligence: { ...intel, reviewedAt, reviewedBy: userId, reviewStatus: 'APPROVED', linkedRecords: links },
         } as Prisma.InputJsonObject,
       },
     });
     return { status: 'APPROVED' };
   });
-  if (result.runId) await sendInboxRun(id, organizationId, result.runId);
+  if (result.runId) await dispatchCapture(result.runId, organizationId).catch(() => console.warn('Capture dispatch deferred'));
   return result;
 }

@@ -4,6 +4,7 @@ import { auth } from '@clerk/nextjs/server';
 import { getCurrentUser } from '@/lib/auth';
 import { ApproveIntelligenceSchema } from '@/lib/ai/intelligence/types';
 import { approveDocumentIntelligence } from '@/lib/ai/intelligence/approval-service';
+import { ProcessingConflictError } from '@/lib/documents/processing-state';
 
 export async function POST(
   request: NextRequest,
@@ -52,6 +53,7 @@ export async function POST(
       createdAsset: result.createdAsset,
     });
   } catch (error) {
+    if (error instanceof ProcessingConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
     console.error('Error in POST /api/v1/documents/[id]/intelligence/approve:', error);
     return NextResponse.json(
       { error: error instanceof Error ? error.message : 'Internal server error' },

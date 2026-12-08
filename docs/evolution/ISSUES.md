@@ -40,3 +40,8 @@ Measure upload acknowledgement separately from time to first verified field and 
 - **A19 closed locally.** The two retired procurement contracts return private 410 responses to their authorized callers. Anonymous and insufficient-role denials passed. The obsolete consumers and cache prefix are gone. Existing transient cache data expires naturally. External schedules remain unverified.
 - **A10 improved.** The 12 former source-only Jest suites now pass and run in the default gate. Whole-tree TypeScript fell from 1,284 to 465 diagnostics and still fails. Build-scope TypeScript remains green. Keep the current failures visible as work continues.
 - **A02 remains open.** The reduced lock's registry audit reports zero critical and 12 high. Hosted dependency exposure, staging restore and real integrations remain open release gates.
+
+## Phase 3 disposition
+
+- **A05 closed in the local recovery replay.** Uploads attach their dispatch record in the same transaction as the document. The reconciler recovered each seeded abandoned state. Both review paths rejected stale work, and the same approval did not create a second native reminder. Hosted queue signing, storage cleanup semantics and provider spend before commit require separate verification.
+- **A03 remains open for Phase 4.** New captures have versioned text and page spans. The legacy chunker and candidate-selection behavior remain separate retrieval work.

@@ -9,6 +9,7 @@ import { scoreDocument } from '@/lib/inngest/functions/score-document';
 import { vectorizeDocument } from '@/lib/inngest/functions/vectorize-document';
 import { processInbox } from '@/lib/inngest/functions/process-inbox';
 import { scanWorkspaceInsights } from '@/lib/inngest/functions/scan-insights';
+import { reconcileDocumentCaptures } from '@/lib/inngest/functions/reconcile-captures';
 
 jest.mock('inngest/next', () => ({ serve: jest.fn(() => ({ GET: jest.fn(), POST: jest.fn(), PUT: jest.fn() })) }));
 
@@ -24,6 +25,7 @@ test('the serving endpoint registers each real worker and its current producer e
     [processScheduledReminders, 'reminders/process.due'],
     [processInbox, 'document/inbox.requested'],
     [scanWorkspaceInsights, 'records/insights.scan.requested'],
+    [reconcileDocumentCaptures, 'document/capture.reconcile'],
   ] as const;
 
   expect(serve).toHaveBeenCalledWith(expect.objectContaining({ functions: workers.map(([worker]) => worker) }));

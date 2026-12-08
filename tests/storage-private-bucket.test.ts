@@ -25,6 +25,10 @@ jest.mock('@/lib/billing/usage-guard', () => ({
 jest.mock('@/lib/db', () => {
   const mockPrisma = {
     user: { findFirst: jest.fn() },
+    documentCapture: {
+      create: jest.fn(), findFirst: jest.fn().mockResolvedValue({ id: 'reserved-capture' }),
+      update: jest.fn(), updateMany: jest.fn(),
+    },
     document: {
       create: jest.fn(),
       findFirst: jest.fn(),
@@ -35,12 +39,6 @@ jest.mock('@/lib/db', () => {
   };
   return { prisma: mockPrisma, db: mockPrisma };
 });
-
-jest.mock('@/lib/ai/document-processor', () => ({
-  documentProcessor: {
-    processDocumentBasic: jest.fn().mockResolvedValue({ success: true }),
-  },
-}));
 
 jest.mock('@/lib/supabase', () => ({
   supabaseAdmin: {
@@ -123,7 +121,7 @@ describe('Supabase Private Storage Enforcement', () => {
       lastModified: new Date(),
       createdAt: new Date(),
       updatedAt: new Date(),
-      processing: { currentStatus: 'COMPLETED' },
+    processing: { currentStatus: 'QUEUED' },
       content: {},
       embeddings: {},
       entities: {},
@@ -134,6 +132,15 @@ describe('Supabase Private Storage Enforcement', () => {
 
     const response = await uploadPost(createUploadRequest());
     expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      url: '/api/v1/documents/doc-new-1/download', processingStatus: 'QUEUED',
+    });
     expect(supabaseAdmin!.storage.getBucket).toHaveBeenCalledWith('documents');
+    expect(prisma.documentCapture.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: 'STORING', sourceHash: expect.stringMatching(/^[a-f0-9]{64}$/) }),
+    }));
+    expect(prisma.documentCapture.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ state: 'QUEUED', documentId: 'doc-new-1' }),
+    }));
   });
 });

@@ -79,6 +79,18 @@ export async function readLocalUploadWithFallback(filePath: string, organization
   return { buffer: await fs.readFile(resolvedPath), resolvedPath };
 }
 
+export async function writeLocalCapture(key: string, organizationId: string, bytes: Buffer) {
+  if (workspaceObjectKey(key, organizationId) !== key || !key.startsWith(`${organizationId}/docs/capture_`)) {
+    throw new Error('Invalid capture object key');
+  }
+  const destination = path.resolve(PRIVATE_UPLOADS_ROOT, key);
+  await fs.mkdir(path.dirname(destination), { recursive: true });
+  const root = await fs.realpath(PRIVATE_UPLOADS_ROOT);
+  const parent = await fs.realpath(path.dirname(destination));
+  if (parent !== path.join(root, organizationId, 'docs')) throw new Error('Invalid capture storage location');
+  await fs.writeFile(path.join(parent, path.basename(destination)), bytes, { flag: 'wx' });
+}
+
 export async function removeWorkspaceLocalUpload(filePath: string, organizationId: string) {
   const resolvedPath = await localUploadPath(filePath, organizationId);
   if (!resolvedPath) return false;

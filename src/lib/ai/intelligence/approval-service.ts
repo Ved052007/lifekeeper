@@ -1,4 +1,6 @@
 import { prisma } from '@/lib/db';
+import type { Prisma } from '@prisma/client';
+import { jsonObject, processingSnapshot, processingTransaction, ProcessingConflictError } from '@/lib/documents/processing-state';
 import {
   DocumentClassification,
   ExtractedIntelligence,
@@ -98,45 +100,55 @@ export async function approveDocumentIntelligence(
   userId: string,
   input: ApproveIntelligenceInput
 ) {
-  const document = await prisma.document.findFirst({
-    where: { id: documentId, organizationId, deletedAt: null },
-  });
+  return processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
+    const document = await tx.document.findFirst({
+      where: { id: documentId, organizationId, deletedAt: null, organization: { deletedAt: null } },
+    });
 
-  if (!document) {
-    throw new Error('Document not found or access denied');
-  }
+    if (!document) {
+      throw new Error('Document not found or access denied');
+    }
 
-  const existingAnalysis =
-    document.analysis && typeof document.analysis === 'object'
-      ? (document.analysis as Record<string, any>)
-      : {};
+    const existingAnalysis =
+      document.analysis && typeof document.analysis === 'object'
+        ? (document.analysis as Record<string, any>)
+        : {};
 
-  const existingIntel: ExtractedIntelligence = existingAnalysis.intelligence || {};
+    const existingIntel: ExtractedIntelligence = existingAnalysis.intelligence || {};
 
-  // Merge approved and edited values
-  const classification = input.classification || existingIntel.classification?.value || 'OTHER';
-  const issuer = input.issuer !== undefined ? input.issuer : existingIntel.issuer?.value ?? null;
-  const vendor = input.vendor !== undefined ? input.vendor : existingIntel.vendor?.value ?? null;
-  const documentDate = input.documentDate !== undefined ? input.documentDate : existingIntel.documentDate?.value ?? null;
-  const amount = input.amount !== undefined ? input.amount : existingIntel.amount?.value ?? null;
-  const currency = input.currency !== undefined ? input.currency : existingIntel.currency?.value ?? 'USD';
-  const dueDate = input.dueDate !== undefined ? input.dueDate : existingIntel.dueDate?.value ?? null;
-  const expirationDate = input.expirationDate !== undefined ? input.expirationDate : existingIntel.expirationDate?.value ?? null;
-  const renewalDate = input.renewalDate !== undefined ? input.renewalDate : existingIntel.renewalDate?.value ?? null;
-  const warrantyDuration = input.warrantyDuration !== undefined ? input.warrantyDuration : existingIntel.warrantyDuration?.value ?? null;
-  const invoiceNumber = input.invoiceNumber !== undefined ? input.invoiceNumber : existingIntel.invoiceNumber?.value ?? null;
-  const policyNumber = input.policyNumber !== undefined ? input.policyNumber : existingIntel.policyNumber?.value ?? null;
-  const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
-  const summary = input.summary || existingIntel.summary || '';
+    const processing = processingSnapshot(document.processing);
+    const sourceGeneration = jsonObject(jsonObject(document.content).capture).generation ?? null;
+    if (processing.capture === true &&
+        (processing.currentStatus !== 'COMPLETED' || !input.sourceGeneration || input.sourceGeneration !== sourceGeneration)) {
+      throw new ProcessingConflictError('Refresh the document and approve the latest extracted details');
+    }
+    if (existingIntel.reviewStatus === 'APPROVED') {
+      return { success: true, document, intelligence: existingIntel, createdReminder: null, createdAsset: null };
+    }
 
-  const now = new Date().toISOString();
+    // Merge approved and edited values
+    const classification = input.classification || existingIntel.classification?.value || 'OTHER';
+    const issuer = input.issuer !== undefined ? input.issuer : existingIntel.issuer?.value ?? null;
+    const vendor = input.vendor !== undefined ? input.vendor : existingIntel.vendor?.value ?? null;
+    const documentDate = input.documentDate !== undefined ? input.documentDate : existingIntel.documentDate?.value ?? null;
+    const amount = input.amount !== undefined ? input.amount : existingIntel.amount?.value ?? null;
+    const currency = input.currency !== undefined ? input.currency : existingIntel.currency?.value ?? 'USD';
+    const dueDate = input.dueDate !== undefined ? input.dueDate : existingIntel.dueDate?.value ?? null;
+    const expirationDate = input.expirationDate !== undefined ? input.expirationDate : existingIntel.expirationDate?.value ?? null;
+    const renewalDate = input.renewalDate !== undefined ? input.renewalDate : existingIntel.renewalDate?.value ?? null;
+    const warrantyDuration = input.warrantyDuration !== undefined ? input.warrantyDuration : existingIntel.warrantyDuration?.value ?? null;
+    const invoiceNumber = input.invoiceNumber !== undefined ? input.invoiceNumber : existingIntel.invoiceNumber?.value ?? null;
+    const policyNumber = input.policyNumber !== undefined ? input.policyNumber : existingIntel.policyNumber?.value ?? null;
+    const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
+    const summary = input.summary || existingIntel.summary || '';
 
-  // 1. Provision LifeReminder if due date or renewal date exists
-  let createdReminder = null;
-  if (input.createReminder !== false) {
-    const targetDate = dueDate || renewalDate || expirationDate;
-    if (targetDate) {
-      try {
+    const now = new Date().toISOString();
+
+    // 1. Provision LifeReminder if due date or renewal date exists
+    let createdReminder = null;
+    if (input.createReminder !== false) {
+      const targetDate = dueDate || renewalDate || expirationDate;
+      if (targetDate) {
         const parsedDate = new Date(targetDate);
         if (!isNaN(parsedDate.getTime())) {
           const isDue = Boolean(dueDate);
@@ -144,7 +156,7 @@ export async function approveDocumentIntelligence(
             ? `Pay ${issuer || vendor || 'Bill'}${amount ? `: $${amount.toFixed(2)}` : ''}`
             : `${issuer || vendor || 'Document'} ${renewalDate ? 'Renewal' : 'Expiration'}`;
 
-          createdReminder = await prisma.lifeReminder.create({
+          createdReminder = await tx.lifeReminder.create({
             data: {
               organizationId,
               userId,
@@ -167,17 +179,14 @@ export async function approveDocumentIntelligence(
             },
           });
         }
-      } catch (reminderErr) {
-        console.error('Failed to create life reminder:', reminderErr);
+
       }
     }
-  }
 
-  // 2. Provision LifeAsset if insurance, warranty, or valuable asset
-  let createdAsset = null;
-  if (input.createAsset !== false) {
-    if (classification === 'INSURANCE' || classification === 'WARRANTY' || (amount && amount > 500)) {
-      try {
+    // 2. Provision LifeAsset if insurance, warranty, or valuable asset
+    let createdAsset = null;
+    if (input.createAsset !== false) {
+      if (classification === 'INSURANCE' || classification === 'WARRANTY' || (amount && amount > 500)) {
         const assetName =
           classification === 'INSURANCE'
             ? `${issuer || 'Insurance'} Policy`
@@ -185,7 +194,7 @@ export async function approveDocumentIntelligence(
             ? `${vendor || issuer || 'Product'} Warranty`
             : `${issuer || vendor || 'Valued'} Purchase`;
 
-        createdAsset = await prisma.lifeAsset.create({
+        createdAsset = await tx.lifeAsset.create({
           data: {
             organizationId,
             userId,
@@ -205,130 +214,140 @@ export async function approveDocumentIntelligence(
             },
           },
         });
-      } catch (assetErr) {
-        console.error('Failed to create life asset:', assetErr);
+
       }
     }
-  }
 
-  // Build the updated intelligence object
-  const updatedIntelligence: ExtractedIntelligence = {
-    ...existingIntel,
-    classification: {
-      value: classification,
-      confidence: 1.0,
-      sourceText: existingIntel.classification?.sourceText || null,
-      isEdited: classification !== existingIntel.classification?.value,
-    },
-    issuer: {
-      value: issuer,
-      confidence: 1.0,
-      sourceText: existingIntel.issuer?.sourceText || null,
-      isEdited: issuer !== existingIntel.issuer?.value,
-    },
-    vendor: {
-      value: vendor,
-      confidence: 1.0,
-      sourceText: existingIntel.vendor?.sourceText || null,
-      isEdited: vendor !== existingIntel.vendor?.value,
-    },
-    documentDate: {
-      value: documentDate,
-      confidence: 1.0,
-      sourceText: existingIntel.documentDate?.sourceText || null,
-      isEdited: documentDate !== existingIntel.documentDate?.value,
-    },
-    amount: {
-      value: amount,
-      confidence: 1.0,
-      sourceText: existingIntel.amount?.sourceText || null,
-      isEdited: amount !== existingIntel.amount?.value,
-    },
-    currency: {
-      value: currency,
-      confidence: 1.0,
-      sourceText: existingIntel.currency?.sourceText || null,
-      isEdited: currency !== existingIntel.currency?.value,
-    },
-    dueDate: {
-      value: dueDate,
-      confidence: 1.0,
-      sourceText: existingIntel.dueDate?.sourceText || null,
-      isEdited: dueDate !== existingIntel.dueDate?.value,
-    },
-    expirationDate: {
-      value: expirationDate,
-      confidence: 1.0,
-      sourceText: existingIntel.expirationDate?.sourceText || null,
-      isEdited: expirationDate !== existingIntel.expirationDate?.value,
-    },
-    renewalDate: {
-      value: renewalDate,
-      confidence: 1.0,
-      sourceText: existingIntel.renewalDate?.sourceText || null,
-      isEdited: renewalDate !== existingIntel.renewalDate?.value,
-    },
-    warrantyDuration: {
-      value: warrantyDuration,
-      confidence: 1.0,
-      sourceText: existingIntel.warrantyDuration?.sourceText || null,
-      isEdited: warrantyDuration !== existingIntel.warrantyDuration?.value,
-    },
-    invoiceNumber: {
-      value: invoiceNumber,
-      confidence: 1.0,
-      sourceText: existingIntel.invoiceNumber?.sourceText || null,
-      isEdited: invoiceNumber !== existingIntel.invoiceNumber?.value,
-    },
-    policyNumber: {
-      value: policyNumber,
-      confidence: 1.0,
-      sourceText: existingIntel.policyNumber?.sourceText || null,
-      isEdited: policyNumber !== existingIntel.policyNumber?.value,
-    },
-    relevantTerms: {
-      value: relevantTerms,
-      confidence: 1.0,
-      sourceText: existingIntel.relevantTerms?.sourceText || null,
-      isEdited: JSON.stringify(relevantTerms) !== JSON.stringify(existingIntel.relevantTerms?.value),
-    },
-    summary,
-    extractionStatus: 'SUCCESS',
-    reviewStatus: 'APPROVED',
-    reviewedAt: now,
-    reviewedBy: userId,
-    rejectionReason: null,
-    linkedReminderId: createdReminder?.id || existingIntel.linkedReminderId || null,
-    linkedReminderTitle: createdReminder?.title || existingIntel.linkedReminderTitle || null,
-    linkedAssetId: createdAsset?.id || existingIntel.linkedAssetId || null,
-    linkedAssetName: createdAsset?.name || existingIntel.linkedAssetName || null,
-  };
-
-  const updatedDoc = await prisma.document.update({
-    where: { id: documentId },
-    data: {
-      workflowStatus: WorkflowStatus.APPROVED,
-      documentType: mapClassificationToDocumentType(classification),
-      summary,
-      assetId: createdAsset?.id || document.assetId,
-      analysis: {
-        ...existingAnalysis,
-        intelligence: updatedIntelligence,
+    // Build the updated intelligence object
+    const updatedIntelligence: ExtractedIntelligence = {
+      ...existingIntel,
+      classification: {
+        value: classification,
+        confidence: 1.0,
+        sourceText: existingIntel.classification?.sourceText || null,
+        isEdited: classification !== existingIntel.classification?.value,
       },
-    },
-    include: {
-      asset: true,
-      lifeReminders: true,
-    },
-  });
+      issuer: {
+        value: issuer,
+        confidence: 1.0,
+        sourceText: existingIntel.issuer?.sourceText || null,
+        isEdited: issuer !== existingIntel.issuer?.value,
+      },
+      vendor: {
+        value: vendor,
+        confidence: 1.0,
+        sourceText: existingIntel.vendor?.sourceText || null,
+        isEdited: vendor !== existingIntel.vendor?.value,
+      },
+      documentDate: {
+        value: documentDate,
+        confidence: 1.0,
+        sourceText: existingIntel.documentDate?.sourceText || null,
+        isEdited: documentDate !== existingIntel.documentDate?.value,
+      },
+      amount: {
+        value: amount,
+        confidence: 1.0,
+        sourceText: existingIntel.amount?.sourceText || null,
+        isEdited: amount !== existingIntel.amount?.value,
+      },
+      currency: {
+        value: currency,
+        confidence: 1.0,
+        sourceText: existingIntel.currency?.sourceText || null,
+        isEdited: currency !== existingIntel.currency?.value,
+      },
+      dueDate: {
+        value: dueDate,
+        confidence: 1.0,
+        sourceText: existingIntel.dueDate?.sourceText || null,
+        isEdited: dueDate !== existingIntel.dueDate?.value,
+      },
+      expirationDate: {
+        value: expirationDate,
+        confidence: 1.0,
+        sourceText: existingIntel.expirationDate?.sourceText || null,
+        isEdited: expirationDate !== existingIntel.expirationDate?.value,
+      },
+      renewalDate: {
+        value: renewalDate,
+        confidence: 1.0,
+        sourceText: existingIntel.renewalDate?.sourceText || null,
+        isEdited: renewalDate !== existingIntel.renewalDate?.value,
+      },
+      warrantyDuration: {
+        value: warrantyDuration,
+        confidence: 1.0,
+        sourceText: existingIntel.warrantyDuration?.sourceText || null,
+        isEdited: warrantyDuration !== existingIntel.warrantyDuration?.value,
+      },
+      invoiceNumber: {
+        value: invoiceNumber,
+        confidence: 1.0,
+        sourceText: existingIntel.invoiceNumber?.sourceText || null,
+        isEdited: invoiceNumber !== existingIntel.invoiceNumber?.value,
+      },
+      policyNumber: {
+        value: policyNumber,
+        confidence: 1.0,
+        sourceText: existingIntel.policyNumber?.sourceText || null,
+        isEdited: policyNumber !== existingIntel.policyNumber?.value,
+      },
+      relevantTerms: {
+        value: relevantTerms,
+        confidence: 1.0,
+        sourceText: existingIntel.relevantTerms?.sourceText || null,
+        isEdited: JSON.stringify(relevantTerms) !== JSON.stringify(existingIntel.relevantTerms?.value),
+      },
+      summary,
+      extractionStatus: 'SUCCESS',
+      reviewStatus: 'APPROVED',
+      reviewedAt: now,
+      reviewedBy: userId,
+      rejectionReason: null,
+      linkedReminderId: createdReminder?.id || existingIntel.linkedReminderId || null,
+      linkedReminderTitle: createdReminder?.title || existingIntel.linkedReminderTitle || null,
+      linkedAssetId: createdAsset?.id || existingIntel.linkedAssetId || null,
+      linkedAssetName: createdAsset?.name || existingIntel.linkedAssetName || null,
+    };
 
-  return {
-    success: true,
-    document: updatedDoc,
-    intelligence: updatedIntelligence,
-    createdReminder,
-    createdAsset,
-  };
+    const updatedDoc = await tx.document.update({
+      where: { id: documentId, organizationId, deletedAt: null },
+      data: {
+        workflowStatus: WorkflowStatus.APPROVED,
+        documentType: mapClassificationToDocumentType(classification),
+        summary,
+        assetId: createdAsset?.id || document.assetId,
+        analysis: {
+          ...existingAnalysis,
+          intelligence: updatedIntelligence,
+          intelligenceReview: {
+          sourceGeneration,
+            reviewedAt: now,
+            reviewedBy: userId,
+          overriddenFields: [
+            ...Object.entries(updatedIntelligence).filter(([field, value]) =>
+              Object.hasOwn(input, field) && value && typeof value === 'object' &&
+              'isEdited' in value && value.isEdited).map(([field]) => field),
+            ...(input.summary && input.summary !== existingIntel.summary ? ['summary'] : []),
+          ],
+          },
+        } as Prisma.InputJsonValue,
+      },
+      include: {
+        asset: true,
+        lifeReminders: true,
+      },
+    });
+
+    return {
+      success: true,
+      document: updatedDoc,
+      intelligence: updatedIntelligence,
+      createdReminder,
+      createdAsset,
+    };
+  });
 }
 
 /**

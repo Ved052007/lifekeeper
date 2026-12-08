@@ -203,10 +203,13 @@ TOTAL AMOUNT DUE: $485.50 USD
       // Verify document retains its original source properties intact
       expect(prisma.document.update).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'doc-invoice-123' },
+          where: { id: 'doc-invoice-123', organizationId: 'org-123', deletedAt: null },
           data: expect.objectContaining({
             workflowStatus: 'APPROVED',
             documentType: 'TAXES_FINANCE',
+            analysis: expect.objectContaining({
+              intelligenceReview: expect.objectContaining({ overriddenFields: expect.arrayContaining(['amount']) }),
+            }),
           }),
         })
       );

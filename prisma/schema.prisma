@@ -179,6 +179,7 @@ model Folder {
 }
 
 model Document {
+  captures DocumentCapture[]
   id             String  @id @default(cuid())
   organizationId String
   uploadedById   String
@@ -247,6 +248,31 @@ model Document {
   @@unique([organizationId, id])
   @@index([assetId])
   @@map("documents")
+}
+
+model DocumentCapture {
+  id             String    @id
+  organizationId String
+  targetId       String
+  documentId     String?
+  document       Document? @relation(fields: [organizationId, documentId], references: [organizationId, id], onDelete: Cascade)
+  mode           String
+  objectKey      String?   @unique
+  backend        String?
+  sourceHash     String?
+  state          String
+  dueAt          DateTime
+  attempts       Int       @default(0)
+  leaseToken     String?
+  text           String?
+  textHash       String?
+  evidence       Json?
+  createdAt      DateTime  @default(now())
+
+  @@index([state, dueAt])
+  @@index([organizationId, targetId])
+  @@index([organizationId, documentId])
+  @@map("document_captures")
 }
 
 model DocumentComparison {

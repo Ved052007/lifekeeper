@@ -173,7 +173,7 @@ function VaultIntelligenceReview({
   const [convertDefaultType, setConvertDefaultType] = useState<RecordTargetType | undefined>(undefined)
 
   // Apply extracted intelligence fields to state
-  const applyIntelligenceFields = (intel: ExtractedIntelligence) => {
+  const applyIntelligenceFields = React.useCallback((intel: ExtractedIntelligence) => {
     setIntelligence(intel)
     setClassification(intel.classification?.value || 'OTHER')
     setIssuer(intel.issuer?.value || '')
@@ -189,13 +189,47 @@ function VaultIntelligenceReview({
     setPolicyNumber(intel.policyNumber?.value || '')
     setRelevantTerms(intel.relevantTerms?.value || [])
     setSummary(intel.summary || '')
-  }
+  }, [])
 
   // Determine file type
   const mimeType = doc?.mimeType || ''
   const isPdf = mimeType === 'application/pdf' || doc?.name?.toLowerCase().endsWith('.pdf')
   const isImage = mimeType.startsWith('image/') || /\.(jpg|jpeg|png|webp|gif|svg)$/i.test(doc?.name || '')
   const downloadUrl = `/api/v1/documents/${documentId}/download`
+  const captureStatus = doc?.processing?.capture === true ? doc.processing.currentStatus : null
+  const capturePending = captureStatus === 'QUEUED' || captureStatus === 'PROCESSING'
+
+  React.useEffect(() => {
+    if (!capturePending) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const response = await fetch(`/api/v1/documents/${documentId}`, { signal: controller.signal, cache: 'no-store' })
+        if (!response.ok) throw new Error('Could not check extraction status')
+        const latest = await response.json()
+        if (controller.signal.aborted) return
+        const status = latest.processing?.currentStatus
+        if (status === 'QUEUED' || status === 'PROCESSING') {
+          timer = setTimeout(refresh, 3000)
+          return
+        }
+        setDoc(latest)
+        if (latest.analysis?.intelligence) applyIntelligenceFields(latest.analysis.intelligence)
+        setStatusMessage(status === 'COMPLETED'
+          ? { type: 'success', text: 'Extraction ready for review.' }
+          : { type: 'error', text: latest.processing?.error || 'Extraction did not finish.' })
+        onDocumentUpdated?.(latest)
+      } catch {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 5000)
+      }
+    }
+    timer = setTimeout(refresh, 3000)
+    return () => {
+      clearTimeout(timer)
+      controller.abort()
+    }
+  }, [capturePending, documentId, applyIntelligenceFields, onDocumentUpdated])
 
   // Trigger AI Intelligence Analysis
   const handleAnalyze = async () => {
@@ -210,6 +244,11 @@ function VaultIntelligenceReview({
 
       if (!res.ok) {
         throw new Error(data.error || 'Failed to extract document intelligence')
+      }
+      if (data.queued) {
+        setDoc((current: any) => ({ ...current, processing: { ...current?.processing, capture: true, currentStatus: 'QUEUED' } }))
+        setStatusMessage({ type: 'info', text: 'Extraction queued.' })
+        return
       }
 
       if (data.intelligence) {
@@ -226,11 +265,13 @@ function VaultIntelligenceReview({
 
   // Handle Approve & Sync to Personal Records
   const handleApprove = async () => {
+    if (capturePending || captureStatus === 'FAILED') return
     try {
       setIsApproving(true)
       setStatusMessage(null)
 
       const payload = {
+        sourceGeneration: doc?.content?.capture?.generation,
         classification,
         issuer: issuer.trim() || null,
         vendor: vendor.trim() || null,
@@ -372,11 +413,11 @@ function VaultIntelligenceReview({
             variant="outline"
             size="sm"
             onClick={handleAnalyze}
-            disabled={isAnalyzing}
+            disabled={isAnalyzing || capturePending || (captureStatus !== null && reviewStatus === 'APPROVED')}
             className="text-xs border-warm-border hover:bg-warm-light/50"
           >
             <RefreshCw className={`size-3.5 mr-1.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
-            {isAnalyzing ? 'Analyzing...' : 'Re-Analyze with AI'}
+            {capturePending ? 'Extraction pending' : isAnalyzing ? 'Analyzing...' : captureStatus === 'FAILED' ? 'Retry extraction' : 'Re-Analyze with AI'}
           </Button>
 
           {reviewStatus !== 'APPROVED' && (
