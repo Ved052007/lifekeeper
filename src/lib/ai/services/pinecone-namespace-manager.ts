@@ -38,7 +38,8 @@ export class PineconeNamespaceManager {
   /**
    * Get or create namespace for an organization
    */
-  async getOrCreateNamespace(organizationId: string): Promise<NamespaceInfo> {
+  async getOrCreateNamespace(organizationId: string, signal?: AbortSignal): Promise<NamespaceInfo> {
+    signal?.throwIfAborted()
     console.log(`🔍 Getting namespace for organization: ${organizationId}`)
 
     // Check cache first
@@ -64,6 +65,13 @@ export class PineconeNamespaceManager {
     if (!validation.isValid) {
       console.error(`❌ Invalid namespace: ${validation.errors.join(', ')}`)
       throw new Error(`Invalid namespace: ${validation.errors.join(', ')}`)
+    }
+
+    // Scoped searches and upserts can use the namespace directly. Pinecone creates it on first upsert.
+    if (signal) {
+      signal.throwIfAborted()
+      this.cacheNamespace(cacheKey, namespaceInfo)
+      return namespaceInfo
     }
 
     // Check if namespace exists, create if not

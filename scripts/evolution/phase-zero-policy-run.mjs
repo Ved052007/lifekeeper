@@ -10,6 +10,7 @@ import { replayPolicy, requests } from './phase-zero-policy.mjs';
 import { replayPhaseOne } from './phase-one-acceptance.mjs';
 import { readLegacyDocument, replayRetiredRoutes } from './phase-two-acceptance.mjs';
 import { replayPhaseThree } from './phase-three-acceptance.mjs';
+import { replayPhaseFour } from './phase-four-acceptance.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
@@ -21,6 +22,7 @@ const nonce = randomBytes(24).toString('hex');
 const dev = path.join(output, `dev-${process.pid}`);
 mkdirSync(dev);
 const phase = process.argv[3];
+const captureReplay = phase === '--phase-three' || phase === '--phase-four';
 const manifest = JSON.parse(readFileSync(`${project}-snapshot.json`, 'utf8'));
 const runtimeFiles = Object.keys(manifest.files).filter(file =>
   /^(src\/|public\/|prisma\/|next\.config\.|tailwind\.config\.|postcss\.config\.|tsconfig(?:\.|\/)|package(?:-lock)?\.json$)/.test(file));
@@ -31,7 +33,7 @@ for (const relative of runtimeFiles) {
 }
 symlinkSync(realpathSync(path.join(project, 'node_modules')), path.join(dev, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
 let png;
-if (phase === '--phase-three' && process.env.PHASE0_OCR_LANGUAGE) {
+if (captureReplay && process.env.PHASE0_OCR_LANGUAGE) {
   writeFileSync(path.join(dev, 'eng.traineddata'), gunzipSync(readFileSync(process.env.PHASE0_OCR_LANGUAGE)));
   png = await context.require('sharp')(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="240">
 <rect width="1000" height="240" fill="white"/><text x="55" y="105" font-family="Arial" font-size="54">Synthetic Capture Receipt</text>
@@ -124,17 +126,18 @@ try {
     return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
   });
   const request = requests(origin, nonce);
-  const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || phase === '--phase-three';
+  const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
   const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
   const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
   await replayPolicy({ require: context.require, request, database, report: runReport, browser });
   if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
-  const retiredRoutes = phase === '--phase-two' || phase === '--phase-three';
+  const retiredRoutes = phase === '--phase-two' || captureReplay;
   if (retiredRoutes) await replayRetiredRoutes(request);
   if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes };
-  if (phase === '--phase-three') runReport.phaseThree = await replayPhaseThree({
+  if (captureReplay) runReport.phaseThree = await replayPhaseThree({
     request, database, require: context.require, queueOrigin, dev, png,
   });
+  if (phase === '--phase-four') runReport.phaseFour = await replayPhaseFour({ request, database });
   if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {
   runReport.failure = error.message;

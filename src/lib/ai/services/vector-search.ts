@@ -7,10 +7,12 @@ import { getPinecone } from './pinecone-client'
  */
 
 import { Pinecone } from '@pinecone-database/pinecone'
-import { AIServiceManager } from '@/lib/ai/ai-service-manager'
 import { PineconeMetadata } from './embedding-service'
 import { prisma } from '@/lib/prisma'
-import { PgVectorSearchService } from './pgvector-search'
+import type { DocumentEmbeddings } from '@/types/documents'
+import { activeEvidence } from '@/lib/documents/policy-versions'
+import { loadCurrentEvidence } from '@/lib/documents/vault-evidence-source'
+import { makeEvidenceSpan } from '../vault-evidence'
 import { VectorSearchCache, defaultVectorSearchCache } from './vector-search-cache'
 import { HybridSearchService, defaultHybridSearchService, HybridSearchOptions, HybridSearchResult } from './hybrid-search'
 import { PineconeNamespaceManager, defaultNamespaceManager } from './pinecone-namespace-manager'
@@ -51,342 +53,54 @@ export interface SearchOptions {
 
 export class VectorSearchService {
   private get pinecone(): Pinecone { return getPinecone() }
-  private aiManager: AIServiceManager
-  private namespaceManager: PineconeNamespaceManager
-  private pgVectorService: PgVectorSearchService
-  private cache: VectorSearchCache
-  private hybridSearchService: HybridSearchService
-  private useFallback: boolean = false
+  private namespaceManager: PineconeNamespaceManager = defaultNamespaceManager
+  private cache: VectorSearchCache = defaultVectorSearchCache
+  private hybridSearchService: HybridSearchService = defaultHybridSearchService
 
-  constructor() {
-
-    this.aiManager = AIServiceManager.getInstance()
-    this.namespaceManager = defaultNamespaceManager
-    this.pgVectorService = new PgVectorSearchService()
-    this.cache = defaultVectorSearchCache
-    this.hybridSearchService = defaultHybridSearchService
-
-    // Check if pgvector fallback should be enabled
-    this.useFallback = process.env.ENABLE_PGVECTOR_FALLBACK === 'true' && process.env.PGVECTOR_BACKFILL_COMPLETE === 'true'
-  }
-
-  /**
-   * Search for similar document chunks with automatic fallback and caching
-   */
-  async searchSimilar(
-    query: string,
-    filters: SearchFilters,
-    options: SearchOptions = {}
-  ): Promise<SearchResult[]> {
-    if (filters.documentIds && filters.documentIds.length === 0) return [];
-    const startTime = Date.now()
-    console.log('Starting vector similarity search')
-
-    // Progressive timeout strategy: more time for complex operations
-    const baseTimeoutMs = parseInt(process.env.VECTOR_SEARCH_TIMEOUT_MS || '5000', 10) // Default 5 seconds
-    const embeddingTimeoutMs = parseInt(process.env.VECTOR_SEARCH_EMBEDDING_TIMEOUT_MS || '10000', 10) // Default 10 seconds for full operation
-    const timeoutMs = filters.documentId ? baseTimeoutMs : embeddingTimeoutMs // Document-specific searches are faster
-
-    console.log(`⏱️ Using timeout: ${timeoutMs}ms for search operation`)
-
-    try {
-      return await Promise.race([
-        this.performSearch(query, filters, options),
-        new Promise<SearchResult[]>((_, reject) =>
-          setTimeout(() => reject(new Error('Search timeout')), timeoutMs)
-        )
-      ])
-    } catch (error) {
-      const elapsed = Date.now() - startTime
-
-      if (error instanceof Error && error.message === 'Search timeout') {
-        console.warn(`⏰ Search timed out after ${elapsed}ms (limit: ${timeoutMs}ms), attempting fallback strategies`)
-
-        // Strategy 1: Try to return cached results as fallback
-        const cachedResults = this.cache.get(query, filters, options)
-        if (cachedResults) {
-          console.log(`✅ Returning cached results due to timeout (${cachedResults.length} results)`)
-          return await this.filterActiveResults(cachedResults, filters)
-        }
-
-        // Strategy 2: Try pgvector fallback if enabled and no cached results
-        if (this.useFallback) {
-          console.log('🔄 Attempting pgvector fallback due to timeout...')
-          try {
-            const fallbackResults = await this.pgVectorService.searchSimilar(query, filters, options)
-            console.log(`✅ pgvector fallback successful (${fallbackResults.length} results)`)
-
-            // Cache the fallback results for future requests
-            if (this.cache.shouldCache(query, filters, options)) {
-              this.cache.set(query, filters, options, fallbackResults)
-            }
-
-            return fallbackResults
-          } catch (fallbackError) {
-            console.error('❌ pgvector fallback also failed:', fallbackError)
-          }
-        }
-
-        throw new Error(`Search timed out after ${timeoutMs}ms. Pinecone may be experiencing high latency. Please try again in a moment.`)
+  async searchSimilar(query: string, filters: SearchFilters, options: SearchOptions = {}, callerSignal?: AbortSignal): Promise<SearchResult[]> {
+    if (filters.documentIds && !filters.documentIds.length) return []
+    const timeoutMs = filters.documentId ? 5_000 : 10_000
+    const deadline = AbortSignal.timeout(timeoutMs)
+    const signal = callerSignal ? AbortSignal.any([callerSignal, deadline]) : deadline
+    signal.throwIfAborted()
+    const topK = options.topK ?? 10
+    const cached = this.cache.get(query, filters, options)
+    let candidates = cached
+    if (!candidates) {
+      const vector = await this.generateQueryEmbedding(query, signal)
+      const { namespace } = await this.namespaceManager.getOrCreateNamespace(filters.organizationId, signal)
+      signal.throwIfAborted()
+      const index = getPinecone(signal).index(process.env.PINECONE_INDEX_NAME!).namespace(namespace)
+      const metadataFilter = {
+        organizationId: filters.organizationId,
+        ...(filters.documentId ? { documentId: filters.documentId } :
+          filters.documentIds ? { documentId: { $in: filters.documentIds } } : {}),
+        ...(filters.documentTypes?.length ? { documentType: { $in: filters.documentTypes } } : {}),
+        ...(filters.naicsCodes?.length ? { naicsCodes: { $in: filters.naicsCodes } } : {}),
+        ...(filters.tags?.length ? { tags: { $in: filters.tags } } : {}),
       }
-
-      console.error(`❌ Search failed after ${elapsed}ms:`, error)
-      throw error
-    }
-  }
-
-  /**
-   * Perform the actual search with caching
-   */
-  private async performSearch(
-    query: string,
-    filters: SearchFilters,
-    options: SearchOptions = {}
-  ): Promise<SearchResult[]> {
-    // Check cache first for performance
-    if (this.cache.shouldCache(query, filters, options)) {
-      const cachedResults = this.cache.get(query, filters, options)
-      if (cachedResults) {
-        console.log(`🎯 Returning ${cachedResults.length} cached results`)
-        return await this.filterActiveResults(cachedResults, filters)
-      }
+      const response = await index.query({
+        vector, topK: options.rerank ? topK * 3 : topK, includeMetadata: true, filter: metadataFilter,
+      })
+      signal.throwIfAborted()
+      candidates = (response.matches ?? []).flatMap(match => {
+        const { documentId, chunkIndex, organizationId } = match.metadata ?? {}
+        if (organizationId !== filters.organizationId || typeof documentId !== 'string' ||
+            typeof chunkIndex !== 'number' || !Number.isInteger(chunkIndex) ||
+            match.score == null || !Number.isFinite(match.score) || match.score < (options.minScore ?? 0.1)) return []
+        return [{
+          documentId, chunkIndex, chunkId: match.id, score: match.score, chunkText: '', documentTitle: '',
+          metadata: { documentId, chunkIndex, organizationId } as PineconeMetadata,
+        }]
+      })
+      if (this.cache.shouldCache(query, filters, options)) this.cache.set(query, filters, options, candidates)
     }
 
-    // Perform actual search with fallback
-    let results: SearchResult[]
-
-    try {
-      results = await this.searchWithPinecone(query, filters, options)
-    } catch (pineconeError) {
-      console.warn('⚠️ Pinecone search failed:', pineconeError)
-
-      if (this.useFallback) {
-        console.log('🔄 Falling back to pgvector search...')
-        try {
-          results = await this.pgVectorService.searchSimilar(query, filters, options)
-        } catch (fallbackError) {
-          console.error('❌ Both Pinecone and pgvector search failed')
-          console.error('Pinecone error:', pineconeError)
-          console.error('pgvector error:', fallbackError)
-          throw new Error('Vector search unavailable: both Pinecone and pgvector failed')
-        }
-      } else {
-        console.log('⚠️ pgvector fallback not enabled, throwing Pinecone error')
-        throw pineconeError
-      }
-    }
-
-    // Apply hybrid search if requested
-    if (options.hybridSearch && results.length > 0) {
-      console.log('🔀 Applying hybrid search scoring...')
-
-      // Extract keywords from query for hybrid search
-      const queryKeywords = query.toLowerCase()
-        .split(/\s+/)
-        .filter(word => word.length > 2)
-        .map(word => word.replace(/[^\w]/g, ''))
-        .filter(word => word.length > 0)
-
-      const hybridOptions: HybridSearchOptions = {
-        ...options,
-        vectorWeight: options.vectorWeight || 0.7,
-        keywordWeight: options.keywordWeight || 0.3,
-      }
-
-      const hybridResults = await this.hybridSearchService.performHybridSearch(
-        results,
-        query,
-        queryKeywords,
-        hybridOptions
-      )
-
-      // Cache hybrid results
-      if (this.cache.shouldCache(query, filters, options)) {
-        this.cache.set(query, filters, options, hybridResults as SearchResult[])
-      }
-
-      // Return hybrid results (which extend SearchResult)
-      return await this.filterActiveResults(hybridResults as SearchResult[], filters)
-    }
-
-    // Cache results if appropriate
-    if (this.cache.shouldCache(query, filters, options)) {
-      this.cache.set(query, filters, options, results)
-    }
-
-    return await this.filterActiveResults(results, filters)
-  }
-
-  /**
-   * Search using Pinecone (original implementation)
-   */
-  private async searchWithPinecone(
-    query: string,
-    filters: SearchFilters,
-    options: SearchOptions = {}
-  ): Promise<SearchResult[]> {
-    console.log('[Pinecone] Starting similarity search')
-
-    const {
-      topK = 10,
-      minScore = 0.1,
-      rerank = false,
-    } = options
-
-    try {
-      // Generate query embedding with timeout protection
-      console.log('📊 [Pinecone] Generating query embedding...')
-      const embeddingStartTime = Date.now()
-
-      const queryEmbedding = await Promise.race([
-        this.generateQueryEmbedding(query),
-        new Promise<number[]>((_, reject) =>
-          setTimeout(() => reject(new Error('Embedding generation timeout')),
-            parseInt(process.env.AI_DEFAULT_TIMEOUT || '30000', 10))
-        )
-      ])
-
-      const embeddingTime = Date.now() - embeddingStartTime
-      console.log(
-        `✅ [Pinecone] Query embedding generated in ${embeddingTime}ms, length:`,
-        queryEmbedding.length
-      )
-
-      // Get organization namespace
-      const namespaceInfo = await this.namespaceManager.getOrCreateNamespace(filters.organizationId)
-      const organizationNamespace = namespaceInfo.namespace
-
-      // Get Pinecone index with organization namespace
-      const index = this.pinecone.index(process.env.PINECONE_INDEX_NAME!)
-      const namespacedIndex = index.namespace(organizationNamespace)
-
-
-      // Build metadata filter - organizationId not needed since we're in the org namespace
-      const metadataFilter: any = {}
-
-      // Only add documentId filter if provided (most restrictive)
-      if (filters.documentId) {
-        metadataFilter.documentId = filters.documentId
-      }
-      // Add documentIds filter for multiple documents (used in document chat)
-      else if (filters.documentIds?.length) {
-        metadataFilter.documentId = { $in: filters.documentIds }
-      }
-
-      // Add document type filter if provided
-      if (filters.documentTypes?.length) {
-        metadataFilter.documentType = { $in: filters.documentTypes }
-      }
-
-      // Add NAICS codes filter if provided
-      if (filters.naicsCodes?.length) {
-        metadataFilter.naicsCodes = { $in: filters.naicsCodes }
-      }
-
-      // Add tags filter if provided
-      if (filters.tags?.length) {
-        metadataFilter.tags = { $in: filters.tags }
-      }
-
-      // Query Pinecone using dense vector query in organization namespace with timeout protection
-      const queryStartTime = Date.now()
-      const queryResponse = await Promise.race([
-        namespacedIndex.query({
-          vector: queryEmbedding, // Use vector for dense vectors
-          topK: rerank ? topK * 3 : topK,
-          includeMetadata: true,
-          filter:
-            Object.keys(metadataFilter).length > 0 ? metadataFilter : undefined,
-        }),
-        new Promise<any>((_, reject) =>
-          setTimeout(() => reject(new Error('Pinecone query timeout')),
-            parseInt(process.env.PINECONE_QUERY_TIMEOUT_MS || '8000', 10))
-        )
-      ])
-
-      const queryTime = Date.now() - queryStartTime
-      console.log(`⚡ [Pinecone] Query completed in ${queryTime}ms`)
-
-      console.log('[Pinecone] Matches returned:', queryResponse.matches?.length ?? 0)
-
-      // Process results and retrieve full chunk content from database
-      const filteredMatches = (queryResponse.matches || []).filter(
-        (match: any) => match.score! >= minScore
-      )
-
-      console.log(
-        `📊 Filtered matches: ${filteredMatches.length} results above score threshold`
-      )
-
-      // Get full chunk content from database for complete search results
-      let results: SearchResult[] = []
-
-      const activeDocuments = await prisma.document.findMany({
-        where: { id: { in: [...new Set<string>(filteredMatches.map((m: any) => m.metadata?.documentId as string).filter(Boolean))] }, organizationId: filters.organizationId, deletedAt: null },
-        select: { id: true, embeddings: true, name: true },
-      });
-      const documentMap = new Map(activeDocuments.map(d => [d.id, d]));
-      for (const match of filteredMatches) {
-        const documentId = match.metadata?.documentId as string
-        const chunkIndex = match.metadata?.chunkIndex as number
-
-        const activeDocument = documentMap.get(documentId);
-        if (!activeDocument) continue;
-        let fullChunkText = ''
-
-        // Get full chunk content from document embeddings
-        if (documentId && chunkIndex !== undefined) {
-          try {
-            const document = activeDocument
-            const chunkData = (document?.embeddings as any)?.chunks?.find(
-              (c: any) => c.chunkIndex === chunkIndex
-            )
-            if (chunkData?.content && (!chunkData.vectorId || chunkData.vectorId === match.id)) {
-              fullChunkText = chunkData.content
-              console.log(
-                `✅ Retrieved full chunk content (${fullChunkText.length} chars) for chunk ${chunkIndex}`
-              )
-            } else {
-              console.warn(
-                `⚠️ No full content found for chunk ${chunkIndex}, using metadata preview`
-              )
-            }
-          } catch {
-            console.warn('Could not retrieve recorded search chunk')
-          }
-        }
-
-        if (!fullChunkText) continue;
-        results.push({
-          documentId: documentId || 'unknown',
-          documentTitle:
-            (match.metadata?.documentTitle as string) || 'Unknown Document',
-          chunkId: match.id,
-          chunkIndex: chunkIndex || 0,
-          chunkText: fullChunkText,
-          score: match.score!,
-          metadata: match.metadata as PineconeMetadata,
-          highlights: this.extractHighlights(query, fullChunkText),
-        })
-      }
-
-      console.log(
-        '✅ Processed results:',
-        results.length,
-        'matches above threshold'
-      )
-
-      // Rerank if requested
-      if (rerank && results.length > 0) {
-        console.log('🔄 Reranking results...')
-        results = await this.rerankResults(query, results, topK)
-      }
-
-      return await this.filterActiveResults(results, filters)
-    } catch (error) {
-      console.error('❌ Vector search error:', error)
-      throw error
-    }
+    const results = await this.filterActiveResults(candidates, filters, query)
+    signal.throwIfAborted()
+    const ordered = options.rerank ? await this.rerankResults(query, results, topK) : results
+    if (!options.hybridSearch || !ordered.length) return ordered
+    return this.hybridSearchService.performHybridSearch(ordered, query, query.toLowerCase().split(/\\s+/), options)
   }
 
   /**
@@ -481,82 +195,26 @@ export class VectorSearchService {
   /**
    * Generate dense embedding for search query using OpenAI
    */
-  private async generateQueryEmbedding(query: string): Promise<number[]> {
-    try {
-      console.log('Generating query embedding')
-
-      if (!process.env.OPENAI_API_KEY) {
-        throw new Error('OpenAI API key not configured')
-      }
-
-      // Direct OpenAI API call for embeddings with timeout
-      const controller = new AbortController()
-      const timeoutId = setTimeout(() => controller.abort(),
-        parseInt(process.env.AI_DEFAULT_TIMEOUT || '30000', 10))
-
-      try {
-        const response = await fetch('https://api.openai.com/v1/embeddings', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            input: query,
-            model: 'text-embedding-3-small',
-            encoding_format: 'float',
-          }),
-          signal: controller.signal,
-        })
-
-        clearTimeout(timeoutId)
-
-        if (!response.ok) {
-          await response.body?.cancel().catch(() => undefined)
-          throw new Error(`OpenAI embedding response status: ${response.status}`)
-        }
-
-        const data = await response.json()
-
-        if (!data.data || !data.data[0] || !data.data[0].embedding) {
-          throw new Error('Invalid response format from OpenAI embeddings API')
-        }
-
-        console.log(
-          '📊 OpenAI embedding response successful, embedding length:',
-          data.data[0].embedding.length
-        )
-
-        return data.data[0].embedding
-      } finally {
-        clearTimeout(timeoutId)
-      }
-    } catch (error) {
-      if (error instanceof Error) {
-        if (error.name === 'AbortError') {
-          console.error('❌ OpenAI embedding generation timed out')
-          throw new Error('Embedding generation timed out. OpenAI API may be experiencing high latency.')
-        }
-
-        console.error('OpenAI embedding generation failed')
-
-        // More specific error messages for common issues
-        if (error.message.includes('401')) {
-          throw new Error('OpenAI API authentication failed. Please check your API key.')
-        } else if (error.message.includes('429')) {
-          throw new Error('OpenAI API rate limit exceeded. Please try again in a moment.')
-        } else if (error.message.includes('503') || error.message.includes('502')) {
-          throw new Error('OpenAI API is temporarily unavailable. Please try again.')
-        }
-      }
-
-      throw error
+  private async generateQueryEmbedding(query: string, signal: AbortSignal): Promise<number[]> {
+    if (!process.env.OPENAI_API_KEY) throw new Error('OpenAI API key not configured')
+    const response = await fetch('https://api.openai.com/v1/embeddings', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + process.env.OPENAI_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input: query, model: 'text-embedding-3-small', encoding_format: 'float' }),
+      signal,
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      throw new Error('OpenAI embedding response status: ' + response.status)
     }
+    const data = await response.json()
+    const vector: unknown = data?.data?.[0]?.embedding
+    if (!Array.isArray(vector) || vector.length !== 1536 || vector.some(value => !Number.isFinite(value))) {
+      throw new Error('Invalid query embedding')
+    }
+    return vector
   }
 
-  /**
-   * Extract highlight phrases from text
-   */
   private extractHighlights(query: string, text: string): string[] {
     const highlights: string[] = []
     const queryWords = query.toLowerCase().split(/\s+/)
@@ -576,22 +234,43 @@ export class VectorSearchService {
   /**
    * Retrieve document with embeddings from database
    */
-  private async filterActiveResults(results: SearchResult[], filters: SearchFilters): Promise<SearchResult[]> {
-    if (!results.length) return [];
-    const active = await prisma.document.findMany({
-      where: { organizationId: filters.organizationId, deletedAt: null,
-        id: { in: results.map(r => r.documentId) } },
-      select: { id: true, embeddings: true },
-    });
-    const docs = new Map(active.map(d => [d.id, d]));
+  private async filterActiveResults(results: SearchResult[], filters: SearchFilters, query: string): Promise<SearchResult[]> {
+    const ids = [...new Set(results.map(result => result.documentId).filter(id =>
+      (!filters.documentId || filters.documentId === id) && (!filters.documentIds || filters.documentIds.includes(id))))]
+    if (!ids.length) return []
+    const documents = await prisma.document.findMany({
+      where: { organizationId: filters.organizationId, ...activeEvidence, id: { in: ids } },
+      select: {
+        id: true, name: true, extractedText: true, content: true, processing: true, embeddings: true,
+        documentType: true, tags: true, createdAt: true,
+      },
+    })
+    const rows = new Map(documents.map(document => [document.id, document]))
+    const sources = new Map((await loadCurrentEvidence(filters.organizationId, documents)).map(source => [source.id, source]))
     return results.flatMap(result => {
-      if (filters.documentId && filters.documentId !== result.documentId) return [];
-      if (filters.documentIds && !filters.documentIds.includes(result.documentId)) return [];
-      const document = docs.get(result.documentId);
-      const chunk = (document?.embeddings as any)?.chunks?.find((c: any) => c.chunkIndex === result.chunkIndex);
-      // Old vector previews cannot survive deletion, reprocessing or removed embeddings.
-      return chunk?.content && (!chunk.vectorId || result.metadata?.source === 'pgvector' || chunk.vectorId === result.chunkId) ? [{ ...result, chunkText: chunk.content }] : [];
-    });
+      const document = rows.get(result.documentId)
+      const source = sources.get(result.documentId)
+      if (!document || !source || (filters.documentTypes?.length && !filters.documentTypes.includes(document.documentType)) ||
+          (filters.tags?.length && !filters.tags.some(tag => document.tags.includes(tag))) ||
+          (filters.dateRange && (document.createdAt < filters.dateRange.start || document.createdAt > filters.dateRange.end))) return []
+      const index = document.embeddings as unknown as Partial<DocumentEmbeddings> | null
+      if ((index?.state !== 'complete' || index.sourceRevision !== source.revision) &&
+          (index?.state || !source.revision.startsWith('legacy:'))) return []
+      const chunk = Array.isArray(index?.chunks) && index.chunks.find(chunk =>
+        chunk.chunkIndex === result.chunkIndex && chunk.vectorId === result.chunkId)
+      if (!chunk || !Number.isInteger(chunk.startChar) || !Number.isInteger(chunk.endChar) ||
+          chunk.startChar < 0 || chunk.endChar <= chunk.startChar || chunk.endChar > source.text.length) return []
+      const span = makeEvidenceSpan(source, chunk.startChar, chunk.endChar)
+      if (span.quote !== chunk.content) return []
+      return [{
+        ...result, documentTitle: source.title, chunkText: span.quote, highlights: this.extractHighlights(query, span.quote),
+        metadata: {
+          ...result.metadata, chunkText: '', documentType: document.documentType, tags: document.tags,
+          startChar: span.start, endChar: span.end, page: span.page, spanId: span.id, digest: span.digest,
+          documentTitle: source.title, keywords: chunk.keywords ?? [], createdAt: document.createdAt.toISOString(),
+        },
+      }]
+    })
   }
 
   /**
@@ -643,7 +322,7 @@ export class VectorSearchService {
     const result = {
       pinecone: { available: false, error: undefined as string | undefined, stats: undefined as any },
       pgvector: { available: false, error: undefined as string | undefined, stats: undefined as any },
-      fallbackEnabled: this.useFallback
+      fallbackEnabled: false
     }
 
     // Test Pinecone health
@@ -661,22 +340,6 @@ export class VectorSearchService {
       console.log('❌ Pinecone service unhealthy:', error)
     }
 
-    // Test pgvector health if fallback is enabled
-    if (this.useFallback) {
-      try {
-        const stats = await this.pgVectorService.getIndexStats()
-        result.pgvector = { available: true, error: undefined, stats }
-        console.log('✅ pgvector service healthy')
-      } catch (error) {
-        result.pgvector = {
-          available: false,
-          error: error instanceof Error ? error.message : 'Unknown error',
-          stats: undefined
-        }
-        console.log('❌ pgvector service unhealthy:', error)
-      }
-    }
-
     return result
   }
 
@@ -684,9 +347,7 @@ export class VectorSearchService {
    * Force fallback to pgvector for testing
    */
   async forceFallbackMode(enabled: boolean): Promise<void> {
-    if (enabled && process.env.PGVECTOR_BACKFILL_COMPLETE !== 'true') throw new Error('pgvector fallback requires a completed and verified index backfill');
-    this.useFallback = enabled
-    console.log(`🔧 Fallback mode ${enabled ? 'enabled' : 'disabled'}`)
+    if (enabled) throw new Error('pgvector search requires verified storage, backfill and erasure')
   }
 
   /**
@@ -699,8 +360,8 @@ export class VectorSearchService {
   } {
     return {
       primaryService: 'pinecone',
-      fallbackService: this.useFallback ? 'pgvector' : null,
-      fallbackEnabled: this.useFallback
+      fallbackService: null,
+      fallbackEnabled: false
     }
   }
 }

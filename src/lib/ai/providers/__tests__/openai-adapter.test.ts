@@ -32,3 +32,11 @@ test('batch embeddings call embedMany and preserve input order', async () => {
   expect(response.embedding).toEqual([[0.1], [0.2]]);
   expect(embedMany).toHaveBeenCalledWith(expect.objectContaining({ values: ['first', 'second'] }));
 });
+test('embedding cancellation is passed to the SDK and disables retries', async () => {
+  const controller = new AbortController();
+  (embedMany as jest.Mock).mockResolvedValue({ embeddings: [[0.1]], usage: { tokens: 1 } });
+  await new OpenAIAdapter({ apiKey: 'unit-key' }).generateEmbedding({
+    text: ['synthetic'], model: 'embedding-small', signal: controller.signal,
+  });
+  expect(embedMany).toHaveBeenLastCalledWith(expect.objectContaining({ abortSignal: controller.signal, maxRetries: 0 }));
+});

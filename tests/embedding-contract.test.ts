@@ -40,6 +40,47 @@ test('successful indexing retains complete chunk text and unique generation refe
 });
 test('partial batch failures cannot produce a successful index', async () => {
   generateEmbedding.mockResolvedValueOnce({ embedding: [[1, 2]] }).mockRejectedValueOnce(new Error('Provider unavailable'));
-  await expect(new EmbeddingService({ dimensions: 2, batchSize: 1 }).generateAndStoreEmbeddings([chunk(), chunk('Second chunk', 1)], document)).rejects.toThrow('Only 1/2 chunks');
+  await expect(new EmbeddingService({ dimensions: 2, batchSize: 1 }).generateAndStoreEmbeddings([chunk(), chunk('Second chunk', 1)], document)).rejects.toMatchObject({
+    message: 'Only 1/2 chunks were indexed',
+    generation: { state: 'partial', totalChunks: 2, failedChunkIds: ['doc-a-1'] },
+  });
   expect(upsert).toHaveBeenCalledTimes(1);
+});
+
+test('identical embedding inputs in separate batches retain separately addressable spans', async () => {
+  generateEmbedding.mockResolvedValue({ embedding: [[1, 2]] });
+  const service = new EmbeddingService({ dimensions: 2, batchSize: 1 });
+  const text = 'Receipt 711. Paid 20 USD.';
+  const result = await service.generateAndStoreEmbeddings([
+    { ...chunk(text), page: 1, lookupText: 'receipt 711 paid 20 usd' },
+    { ...chunk(text, 1), page: 2 },
+  ], document, undefined, { sourceRevision: 'capture-1' });
+  expect(generateEmbedding).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({ state: 'complete', sourceRevision: 'capture-1' });
+  expect(result.chunks.map(entry => [entry.page, entry.startChar])).toEqual([[1, 0], [2, 100]]);
+  expect(result.chunks[0].vectorId).not.toBe(result.chunks[1].vectorId);
+});
+
+test('deadline aborts the provider operation and records unindexed spans', async () => {
+  let observedSignal: AbortSignal | undefined;
+  generateEmbedding.mockImplementation(({ signal }) => {
+    observedSignal = signal;
+    return new Promise((_, reject) => {
+      if (signal.aborted) reject(signal.reason);
+      else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  const controller = new AbortController();
+  const service = new EmbeddingService({ dimensions: 2, batchSize: 1 });
+  const timer = setTimeout(() => controller.abort(new DOMException('Deadline', 'TimeoutError')), 20);
+  try {
+    await expect(service.generateAndStoreEmbeddings([chunk(), chunk('Second chunk', 1)], document, undefined,
+      { signal: controller.signal })).rejects.toMatchObject({
+      generation: { state: 'partial', failedChunkIds: ['doc-a-0', 'doc-a-1'], chunks: [] },
+    });
+    expect(observedSignal?.reason.name).toBe('TimeoutError');
+    expect(upsert).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(timer);
+  }
 });

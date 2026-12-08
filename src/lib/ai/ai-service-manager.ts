@@ -511,7 +511,9 @@ export class AIServiceManager implements IAIService {
   async generateEmbedding(
     request: UnifiedEmbeddingRequest
   ): Promise<UnifiedEmbeddingResponse> {
+    request.signal?.throwIfAborted();
     await this.ready;
+    request.signal?.throwIfAborted();
     const startTime = Date.now();
 
     try {

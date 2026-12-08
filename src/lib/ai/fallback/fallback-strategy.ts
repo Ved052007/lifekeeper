@@ -260,7 +260,10 @@ export class AIFallbackStrategy {
       console.log(`🚀 Attempting primary provider: ${routingDecision.selectedProvider}`)
       const result = await this.circuitBreaker.executeWithCircuitBreaker(
         routingDecision.selectedProvider,
-        () => routingDecision.adapter.generateEmbedding(request)
+        () => {
+          request.signal?.throwIfAborted();
+          return routingDecision.adapter.generateEmbedding(request);
+        }
       );
       console.log(`✅ Primary provider ${routingDecision.selectedProvider} succeeded`)
 
@@ -302,11 +305,14 @@ export class AIFallbackStrategy {
           continue;
         }
 
-        await this.applyBackoff(attempts.length);
-
+        request.signal?.throwIfAborted();
+        if (!request.signal) await this.applyBackoff(attempts.length);
         const result = await this.circuitBreaker.executeWithCircuitBreaker(
           providerName,
-          () => adapter.generateEmbedding(request)
+          () => {
+            request.signal?.throwIfAborted();
+            return adapter.generateEmbedding(request);
+          }
         );
         console.log(`✅ Fallback provider ${providerName} succeeded`)
 

@@ -457,6 +457,7 @@ export class OpenAIAdapter extends AIProviderAdapter {
     const startTime = Date.now();
 
     try {
+      request.signal?.throwIfAborted();
       // Security validation
       if (process.env.NODE_ENV === 'production' && request.metadata?.httpRequest) {
         const csrfResult = await validateCSRFInAPIRoute(request.metadata.httpRequest);
@@ -474,9 +475,12 @@ export class OpenAIAdapter extends AIProviderAdapter {
       const openAIModel = this.client.embedding(model);
 
       const providerOptions = request.dimensions ? { openai: { dimensions: request.dimensions } } : undefined;
+      const cancellation = request.signal ? { abortSignal: request.signal, maxRetries: 0 } : {};
+      request.signal?.throwIfAborted();
       const result = Array.isArray(request.text)
-        ? await embedMany({ model: openAIModel, values: request.text, providerOptions })
-        : await embed({ model: openAIModel, value: request.text, providerOptions });
+        ? await embedMany({ model: openAIModel, values: request.text, providerOptions, ...cancellation })
+        : await embed({ model: openAIModel, value: request.text, providerOptions, ...cancellation });
+      request.signal?.throwIfAborted();
       const embedding = 'embeddings' in result ? result.embeddings : result.embedding;
       const dimensions = 'embeddings' in result ? result.embeddings[0]?.length ?? 0 : result.embedding.length;
 

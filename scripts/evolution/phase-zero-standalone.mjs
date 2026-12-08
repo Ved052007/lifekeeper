@@ -37,9 +37,9 @@ try {
   child = launch(process.execPath, [server], serverDir, environment, path.join(output, 'standalone.log'));
   await waitForHTTP(child, `${origin}/api/v1/health`);
   report.startupMs = Math.round(performance.now() - started);
-  async function probe(resource, status) {
+  async function probe(resource, status, method = 'GET') {
     const start = performance.now();
-    const response = await fetch(origin + resource, { redirect: 'manual', signal: AbortSignal.timeout(18000) });
+    const response = await fetch(origin + resource, { method, redirect: 'manual', signal: AbortSignal.timeout(18000) });
     const body = Buffer.from(await response.arrayBuffer());
     report.probes.push({ resource, status: response.status, bytes: body.length, elapsedMs: Math.round(performance.now() - start) });
     assert.equal(response.status, status, resource);
@@ -63,6 +63,7 @@ try {
     async () => { await probe('/documents/inbox', 307); },
     async () => { await probe('/api/v1/inbox', 401); },
     async () => { await probe('/api/v1/account/export', 401); },
+    async () => { await probe('/api/v1/ai/document-chat', 401, 'POST'); },
     async () => { await ocr(); },
   ];
   report.failures = [];

@@ -294,6 +294,8 @@ export interface DocumentEmbeddings {
     // Text position for attribution
     startChar: number // Start position in original text
     endChar: number // End position in original text
+    page?: number
+    lookupText?: string
     
     // Optional: Key terms for hybrid search
     keywords?: string[] // Main keywords from this chunk
@@ -305,6 +307,11 @@ export interface DocumentEmbeddings {
   dimensions: number // Vector dimensions (e.g., 1536)
   totalChunks: number // Total number of chunks
   lastProcessed: string // ISO string - when embeddings were generated
+  generationId?: string
+  sourceRevision?: string
+  chunkingVersion?: string
+  state?: 'complete' | 'partial'
+  failedChunkIds?: string[]
 }
 
 // Extracted entity interface for AI services (compatible with DB schema)

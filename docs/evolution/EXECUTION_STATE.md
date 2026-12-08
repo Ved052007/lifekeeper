@@ -166,3 +166,24 @@ Raw evidence remains under the isolated `.cache/evolution/phase-two-*-evidence` 
 Machine evidence is under `.cache/evolution/phase-three-input-evidence`. Real Supabase original storage and cleanup, signed hosted delivery, provider behavior when a call is interrupted before commit, and the inherited release gates remain open. No migration ran against the configured user database.
 
 **Resume after authorization.** Start Phase 4 from the reviewed checkpoint and working overlays. Reproduce A03, then use the verified capture generation and spans as the grounding baseline. Preserve the protected Phase 0–3 fixtures. Carry forward the 12 high dependency findings from Phase 2, 465 full-tree diagnostics, and hosted release gates.
+
+## Implementation Phase 4
+
+**Local retrieval and grounding passed. Full Phase 4 exit remains open for the real-provider synthetic subset and independent blinded evaluation. Production release remains blocked.** Started from Phase 3 checkpoint `b176cdf` with the original staged and unstaged overlays. [Phase 4 design, goals and evaluation](PHASE_FOUR.md).
+
+| Command or check | Observed outcome |
+| --- | --- |
+| `node --import tsx` with the two A03 fixtures on Phase 3 | Exit 0. Reproduced zero chunks for 39 receipt characters, and one exact span out of two policy chunks for 8,550 characters. |
+| `node scripts/evolution/phase-zero-snapshot.mjs phase-four-input` and `npm ci --ignore-scripts --no-audit --no-fund --offline --cache ../../lifekeeper-loop16-npm-cache` | Both exited 0 after the isolated snapshot and cache writes were authorized. The snapshot started with 1,108 tracked files and the locked install added 1,436 packages. Refreshed only the named Phase 4 paths and hashes in the candidate manifest. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-four-input prepare` | Exit 0. Prisma 6.19.3 and Next 16.4.6 route types generated. An early build-scope type check identified a union typing error in identifier matching. The final checks passed build-scope types after the fix. |
+| `node --import tsx scripts/evolution/phase-four-evaluate.mjs` | Exit 0 in the isolated checkout. Fixed one ESM import in the evaluator before the final run. Short fixture now has 1/1 exact chunk and the repeated fixture has 3/3. Non-whitespace coverage passed. Lexical had 9/9 recall@5 and claim support, 1.00 MRR and 3/3 unsupported abstentions. The live subset reported UNVERIFIED. |
+| `node node_modules/jest/bin/jest.js --runInBand --runTestsByPath tests/vault-semantic-evidence.test.ts tests/embedding-contract.test.ts` | Exit 0. All 13 tests passed, including provider outage, timeout and scoped cache invalidation. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-four-input checks` | Aggregate exit 1. Build-scope TypeScript passed, lint found zero errors and 2,237 warnings, configured Jest passed 448 tests, separate source Jest passed 190, Node regressions passed 23 and all 16 migrations replayed. Full-tree TypeScript exited 2 with the same 465 diagnostics as Phase 3 after normalizing paths and line numbers. |
+| `node scripts/evolution/phase-zero-gates.mjs phase-four-input build` | Exit 0. Built 157 static pages and emitted the standalone server in 129 seconds. |
+| `node scripts/evolution/phase-zero-policy-run.mjs phase-four-input --phase-four` | Exit 0. Synthetic Clerk identities, isolated PostgreSQL 18.3 via PGlite, local Inngest, private disk adapter, offline OCR and Chromium replayed Phase 0–3 workflows. Phase 4 used the authenticated chat endpoint with captured policy evidence, scope restrictions, stale evidence, and read-after-delete scenarios. Warm p95 was 57 ms in eight requests. |
+| `node scripts/evolution/phase-zero-standalone.mjs phase-four-input` | Exit 0 on the final run. Landing, browser assets, database health, signed-out redirects and API denials passed. An anonymous document chat POST returned 401. The traced OCR worker and four WASM files read the exact synthetic amount. |
+| `npm audit --omit=dev --audit-level=high --json --fetch-retries=0` | Exit 1. Zero critical, 12 high, 16 moderate and three low advisories. |
+
+Raw evidence lives under `.cache/evolution/phase-four-input-evidence`. `retrieval.json` includes per-class results and denominators for all three rankings. `policy.json` includes the protected workflow, browser and retrieval replay. The hosted and dependency gates from earlier phases remain open. The candidate never accessed the configured user database.
+
+**Stop at the Phase 4 checkpoint.** Recheck the open retrieval evidence and await authorization before starting the Phase 5 renewal pilot.

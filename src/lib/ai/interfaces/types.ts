@@ -113,6 +113,7 @@ export interface UnifiedEmbeddingRequest {
   text: string | string[];
   model: string;
   dimensions?: number;
+  signal?: AbortSignal;
   metadata?: Record<string, any>;
 }
 
