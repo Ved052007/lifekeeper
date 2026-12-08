@@ -11,6 +11,7 @@ import { replayPhaseOne } from './phase-one-acceptance.mjs';
 import { readLegacyDocument, replayRetiredRoutes } from './phase-two-acceptance.mjs';
 import { replayPhaseThree } from './phase-three-acceptance.mjs';
 import { replayPhaseFour } from './phase-four-acceptance.mjs';
+import { replayEvidenceIntegrity } from './evidence-integrity-acceptance.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
@@ -22,7 +23,9 @@ const nonce = randomBytes(24).toString('hex');
 const dev = path.join(output, `dev-${process.pid}`);
 mkdirSync(dev);
 const phase = process.argv[3];
-const captureReplay = phase === '--phase-three' || phase === '--phase-four';
+const integrityReplay = phase === '--evidence-integrity';
+const retrievalReplay = phase === '--phase-four' || integrityReplay;
+const captureReplay = phase === '--phase-three' || retrievalReplay;
 const manifest = JSON.parse(readFileSync(`${project}-snapshot.json`, 'utf8'));
 const runtimeFiles = Object.keys(manifest.files).filter(file =>
   /^(src\/|public\/|prisma\/|next\.config\.|tailwind\.config\.|postcss\.config\.|tsconfig(?:\.|\/)|package(?:-lock)?\.json$)/.test(file));
@@ -137,7 +140,12 @@ try {
   if (captureReplay) runReport.phaseThree = await replayPhaseThree({
     request, database, require: context.require, queueOrigin, dev, png,
   });
-  if (phase === '--phase-four') runReport.phaseFour = await replayPhaseFour({ request, database });
+  if (retrievalReplay) runReport.phaseFour = await replayPhaseFour({ request, database });
+  if (integrityReplay) {
+    runReport.evidenceIntegrity = {};
+    const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
+    await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
+  }
   if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {
   runReport.failure = error.message;

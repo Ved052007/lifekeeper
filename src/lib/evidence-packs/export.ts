@@ -1,41 +1,17 @@
-import path from 'node:path';
 import JSZip from 'jszip';
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { processingTransaction } from '@/lib/documents/processing-state';
-import { downloadFileWithFallback } from '@/lib/storage/path-utils';
 import { claimLabels, evidenceChecklist, purposeLabels, timelineSchema, type EvidenceChange, type Purpose } from './contracts';
-import { active, collectionKey, originalPath, requirePack, savedCopy, selectedDocument } from './service';
+import { active, collectionKey, requirePack, savedCopy, selectedDocument } from './service';
 import { EvidenceError, literalPattern } from './redaction';
+import { archiveLimit, originalDigest, readOriginalBytes } from './original';
 
-const archiveLimit = 32 * 1024 * 1024;
 const extensions = new Map(Object.entries({
   'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
   'text/plain': 'txt', 'text/csv': 'csv', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
 }));
-
-function inWorkspace(filePath: string, organizationId: string) {
-  if (!path.isAbsolute(filePath)) {
-    const parts = filePath.split('/');
-    return parts.length >= 3 && parts[0] === organizationId && parts.slice(1).every(part => /^[\w.-]+$/.test(part) && part !== '.' && part !== '..');
-  }
-  const safeOrg = organizationId.replace(/[^a-zA-Z0-9._-]/g, '_');
-  if (safeOrg === '.' || safeOrg === '..') return false;
-  return ['.local-uploads', 'public/uploads'].some(root => {
-    const relative = path.relative(path.resolve(root, safeOrg, 'docs'), filePath);
-    return Boolean(relative && /^[\w.-]+$/.test(relative) && relative !== '.' && relative !== '..');
-  });
-}
-
-async function originalBytes(row: { id: string; filePath: string | null; size: number }, organizationId: string) {
-  if (!originalPath(row) || !row.filePath || !inWorkspace(row.filePath, organizationId)) {
-    throw new EvidenceError('A selected original is unavailable. Return to evidence selection.', 422);
-  }
-  const { data } = await downloadFileWithFallback(row.filePath, organizationId);
-  if (!data || data.size !== row.size) throw new EvidenceError('A selected original could not be verified in storage. No package was created.', 422);
-  return data.arrayBuffer();
-}
 
 export async function exportEvidence(organizationId: string, input: Extract<EvidenceChange, { operation?: 'export' }>) {
   const snapshot = await processingTransaction(prisma, async (db: Prisma.TransactionClient) => {
@@ -46,6 +22,7 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
     if (selected.length !== input.documentIds.length) throw new EvidenceError('A selected file has been removed or is unavailable.', 409);
     const originals = selected.filter(row => row.mode === 'ORIGINAL');
     if (originals.length && !input.originalsReviewed) throw new EvidenceError('Review the selected original files before export.', 422);
+    if (originals.some(row => !row.sourceHash)) throw new EvidenceError('Review and reselect the original to verify its bytes before exporting.', 409);
     if (input.includeNarrative && !pack.reviewed) throw new EvidenceError('Review the case narrative before including it.', 422);
     if (originals.reduce((sum, row) => sum + row.document.size, 0) > archiveLimit) throw new EvidenceError('Select fewer files to keep the package below 32 MiB.', 413);
     const copies = new Map<string, Awaited<ReturnType<typeof savedCopy>>>();
@@ -77,7 +54,10 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
       zip.file(archivePath, safe, options);
       size += Buffer.byteLength(safe);
     } else {
-      const bytes = await originalBytes(row.document, organizationId);
+      const bytes = await readOriginalBytes(row.document, organizationId);
+      if (originalDigest(bytes) !== row.sourceHash) {
+        throw new EvidenceError('A selected original changed in storage. Review the source again before exporting.', 409);
+      }
       archivePath = `evidence/${number}-original.${extensions.get(row.document.mimeType.toLowerCase()) ?? 'bin'}`;
       label = 'Original file';
       zip.file(archivePath, bytes, options);
@@ -99,5 +79,14 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
   ].join('\n'));
   if (size + Buffer.byteLength(summary) > archiveLimit) throw new EvidenceError('Select fewer files to keep the package below 32 MiB.', 413);
   zip.file('case-overview.txt', summary, options);
-  return zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+  const archive = await zip.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
+  await processingTransaction(prisma, async (db: Prisma.TransactionClient) => {
+    const latest = await requirePack(db, organizationId, input.collectionId);
+    if (latest.revision !== input.revision) throw new EvidenceError('The evidence pack changed. Review the latest selections.', 409);
+    const count = await db.document.count({
+      where: { organizationId, ...active, OR: selected.map(({ document }) => ({ id: document.id, updatedAt: document.updatedAt })) },
+    });
+    if (count !== selected.length) throw new EvidenceError('A selected source changed while preparing export. Review the latest selections.', 409);
+  });
+  return archive;
 }

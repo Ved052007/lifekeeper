@@ -3,14 +3,24 @@ import { readdir, readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 
 const db = new PGlite();
+const evidenceHashMigration = '20261209100000_evidence_original_hashes';
 try {
   await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated;
     ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;`);
   const migrations = (await readdir('prisma/migrations', { withFileTypes: true }))
     .filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
   assert.ok(migrations.length > 0, 'No tracked migrations to replay');
+  let originalEvidenceGuard;
+  let expandEvidenceGuard;
   for (const migration of migrations) {
     const sql = await readFile(`prisma/migrations/${migration}/migration.sql`, 'utf8');
+    if (migration === evidenceHashMigration) {
+      const { rows } = await db.query(`SELECT pg_get_constraintdef(oid) AS definition FROM pg_constraint
+        WHERE conrelid = 'life_evidence_documents'::regclass AND conname = 'life_evidence_documents_check'`);
+      assert.equal(rows.length, 1);
+      originalEvidenceGuard = rows[0].definition;
+      expandEvidenceGuard = sql;
+    }
     await db.transaction(tx => tx.exec(sql));
   }
   const { rows: unsafe } = await db.query(`SELECT relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
@@ -124,6 +134,20 @@ try {
   await assert.rejects(selection('doc-c', 'ORIGINAL'), error => error.code === '23503');
   await assert.rejects(selection('doc-a', 'TEXT_COPY'), error => error.code === '23514');
   await selection('doc-a', 'ORIGINAL');
+  assert.ok(originalEvidenceGuard && expandEvidenceGuard);
+  // Test the forward step with a saved selection from the previous schema.
+  await db.transaction(async tx => {
+    await tx.exec(`ALTER TABLE life_evidence_documents DROP CONSTRAINT life_evidence_documents_mode_check,
+      ADD CONSTRAINT life_evidence_documents_check ${originalEvidenceGuard}`);
+    const before = await tx.query('SELECT * FROM life_evidence_documents');
+    await tx.exec(expandEvidenceGuard);
+    assert.deepEqual((await tx.query('SELECT * FROM life_evidence_documents')).rows, before.rows);
+  });
+  await assert.rejects(db.query(`UPDATE life_evidence_documents SET "sourceHash" = 'invalid' WHERE "documentId" = 'doc-a'`),
+    error => error.code === '23514');
+  await db.query(`UPDATE life_evidence_documents SET "sourceHash" = $1 WHERE "documentId" = 'doc-a'`, ['a'.repeat(64)]);
+  await assert.rejects(db.query(`UPDATE life_evidence_documents SET ranges = '[{"start":0,"end":1}]' WHERE "documentId" = 'doc-a'`),
+    error => error.code === '23514');
   await db.query(`DELETE FROM life_graph_nodes WHERE id = 'fixture-collection'`);
   assert.deepEqual((await db.query('SELECT * FROM life_evidence_packs')).rows, []);
   assert.deepEqual((await db.query('SELECT * FROM life_evidence_documents')).rows, []);

@@ -233,7 +233,7 @@ function ExportPanel({ pack, busy }: { pack: Detail; busy: boolean }) {
   const [reviewed, setReviewed] = useState(false);
   const [includeNarrative, setIncludeNarrative] = useState(false);
   const [notice, setNotice] = useState('');
-  const docs = pack.documents.filter(row => row.available);
+  const docs = pack.documents.filter(row => row.available && !row.originalReviewRequired);
   const hasOriginals = docs.some(row => ids.includes(row.id) && row.mode === 'ORIGINAL');
   const run = useMutation({
     mutationFn: async () => {
@@ -309,6 +309,7 @@ function PackDetail({ identity, collectionId }: { identity: string; collectionId
             {pack.documents.length > 0 && <ul className="divide-y divide-border">{pack.documents.map(row => <li key={row.id} className="space-y-1 py-3">
               {row.available ? <SourceLink item={{ id: row.id, kind: 'DOCUMENT', label: row.name }} /> : <p>{row.name} · Unavailable</p>}
               <p className={muted}>{purposeLabels[row.purpose]} · {row.mode === 'ORIGINAL' ? 'Original' : row.masked ? 'Redacted text copy' : 'Text copy'}</p>
+              {row.available && row.originalReviewRequired && <p className={muted}>Review and reselect the original to include it in an export.</p>}
               {row.available && row.mode === 'TEXT_COPY' && <ReadSavedCopy key={pack.revision} collectionId={collectionId} documentId={row.id} />}
               {pack.canWrite && <div className="flex flex-wrap gap-2">
                 {row.available && <Button size="sm" variant="outline" onClick={() => setEditing(row)}>Review selection</Button>}

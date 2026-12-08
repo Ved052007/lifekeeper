@@ -3,11 +3,11 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureEnvironment, identityHeader, launch, stop, until } from './phase-zero-local.mjs';
 
-export async function browserReplay({ executable, output, origin, nonce, documentId, legacy }) {
-  const profile = path.join(output, `chromium-${process.pid}`);
+export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack }) {
+  const profile = path.join(output, `chromium-${process.pid}${evidencePack ? '-pack' : ''}`);
   const child = launch(executable, ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run',
     '--disable-background-networking', '--disable-extensions', '--remote-debugging-address=127.0.0.1',
-    `--user-data-dir=${profile}`, 'about:blank'], output, fixtureEnvironment(), path.join(output, 'chromium.log'));
+    `--user-data-dir=${profile}`, 'about:blank'], output, fixtureEnvironment(), path.join(output, evidencePack ? 'chromium-pack.log' : 'chromium.log'));
   let ws;
   const errors = [];
   const pending = new Map();
@@ -79,6 +79,18 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
     ] });
     await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+    if (evidencePack) {
+      await command('Page.navigate', { url: `${origin}/records/evidence-packs?${new URLSearchParams({ collectionId: evidencePack })}` });
+      const reviewButton = "Array.from(document.querySelectorAll('li')).find(node => node.textContent.includes('Review and reselect the original to include it in an export.'))?.querySelector('button')";
+      await until('Original selection requires review', () => evaluate(`Boolean(${reviewButton})`));
+      assert.equal(await evaluate("document.querySelector('[aria-labelledby=export-title]').textContent.includes('Original file')"), false);
+      await evaluate(`(${reviewButton}).focus()`);
+      await press('Enter', 13);
+      await until('Reselection editor', () => evaluate("document.querySelector('[aria-label=\"Evidence selection\"]')?.textContent.includes('Select original unchanged')"));
+      await photos('pack-original-review');
+      assert.deepEqual(errors, [], 'Uncaught browser exceptions');
+      return { keyboard: ['Enter'], screenshots };
+    }
     await command('Page.navigate', { url: `${origin}/documents/inbox?id=${encodeURIComponent(documentId)}` });
     const version = 'document.querySelector(\'[aria-label="Possible policy versions"] a\')';
     await until('Inbox comparison link', () => evaluate(`Boolean(${version})`));

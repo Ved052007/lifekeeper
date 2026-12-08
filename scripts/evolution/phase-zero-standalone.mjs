@@ -64,6 +64,7 @@ try {
     async () => { await probe('/api/v1/inbox', 401); },
     async () => { await probe('/api/v1/account/export', 401); },
     async () => { await probe('/api/v1/ai/document-chat', 401, 'POST'); },
+    async () => { await probe('/api/v1/records/evidence-packs', 401); },
     async () => { await ocr(); },
   ];
   report.failures = [];

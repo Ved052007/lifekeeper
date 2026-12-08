@@ -5,12 +5,13 @@ import { readRecordedText } from '@/lib/documents/recorded-text';
 import { assetSuggestions, nodeItem, nodeSelect } from '@/lib/life-graph/entities';
 import { claimLabels, evidenceChecklist, maxSelections, starterDraft, timelineSchema, type EvidenceChange, type Purpose } from './contracts';
 import { applyRedactions, EvidenceError, redactionPreview, textHash } from './redaction';
+import { originalDigest, originalPath, readOriginalBytes } from './original';
 
 type Db = Prisma.TransactionClient;
 type Edit = Exclude<EvidenceChange, { operation?: 'export' | 'preview' }>;
 export const active = { deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } } satisfies Prisma.DocumentWhereInput;
 export const collectionKey = (organizationId: string, collectionId: string) => ({ organizationId, collectionId });
-const selectionFields = { id: true, name: true, documentType: true, mimeType: true, filePath: true, size: true } as const;
+const selectionFields = { id: true, name: true, documentType: true, mimeType: true, filePath: true, size: true, updatedAt: true } as const;
 export const selectedDocument = { select: selectionFields } as const;
 const contextNode = { ...nodeSelect,
   asset: { select: { ...nodeSelect.asset.select, purchaseDate: true } },
@@ -107,21 +108,18 @@ async function relatedEvidence(organizationId: string, collectionId: string, exc
   return { anchors: anchors.filter(node => !node.document || visibleIds.has(node.document.id)).map(key), suggestions, recorded };
 }
 
-export function originalPath(row: { id: string; filePath: string | null; size: number }) {
-  return row.size > 0 && Boolean(row.filePath && row.filePath !== `/documents/${row.id}`);
-}
-
 export async function readEvidence(organizationId: string, collectionId: string) {
   const pack = await requirePack(prisma, organizationId, collectionId);
   const selected = await prisma.lifeEvidenceDocument.findMany({ where: collectionKey(organizationId, collectionId),
-    select: { purpose: true, mode: true, ranges: true, document: { select: { ...selectionFields, deletedAt: true, workflowStatus: true } } },
+    select: { purpose: true, mode: true, sourceHash: true, ranges: true, document: { select: { ...selectionFields, deletedAt: true, workflowStatus: true } } },
     orderBy: { documentId: 'asc' }, take: maxSelections });
   const { anchors, suggestions, recorded } = await relatedEvidence(organizationId, collectionId, selected.map(row => row.document.id));
-  const documents = selected.map(({ document, purpose, mode, ranges }) => ({ id: document.id,
+  const documents = selected.map(({ document, purpose, mode, ranges, sourceHash }) => ({ id: document.id,
     name: document.deletedAt ? 'Removed document' : document.name, purpose: purpose as Purpose, mode,
     masked: Array.isArray(ranges) ? ranges.length : 0,
     available: !document.deletedAt && document.workflowStatus !== 'ARCHIVED' && document.workflowStatus !== 'REJECTED',
     hasOriginal: originalPath(document),
+    originalReviewRequired: mode === 'ORIGINAL' && !sourceHash,
   }));
   const timeline = timelineSchema.parse(pack.timeline).sort((a, b) => a.date.localeCompare(b.date));
   const available = documents.filter(row => row.available);
@@ -155,9 +153,30 @@ export async function readSelectedCopy(organizationId: string, collectionId: str
   return { text: copy.text, masked: copy.removed.length };
 }
 
-export function saveEvidence(organizationId: string, input: Edit) {
+async function verifyOriginal(organizationId: string, input: Extract<Edit, { operation?: 'original' }>) {
+  const pack = await requirePack(prisma, organizationId, input.collectionId);
+  if (pack.revision !== input.revision) throw new EvidenceError('The evidence pack changed. Refresh and try again.', 409);
+  const document = await prisma.document.findFirst({ where: { ...active, organizationId, id: input.documentId }, select: selectionFields });
+  if (!document) throw new EvidenceError('Document not found in this workspace.', 404);
+  // Fetch storage before the transaction. Compare this document revision again when saving the selection.
+  const [bytes, capture] = await Promise.all([
+    readOriginalBytes(document, organizationId),
+    prisma.documentCapture.findFirst({
+      where: { organizationId, documentId: document.id, objectKey: document.filePath },
+      select: { sourceHash: true },
+    }),
+  ]);
+  const hash = originalDigest(bytes);
+  if (capture && capture.sourceHash !== hash) {
+    throw new EvidenceError('The original no longer matches its recorded capture. Restore the verified original before selecting it.', 409);
+  }
+  return { hash, document };
+}
+
+export async function saveEvidence(organizationId: string, input: Edit) {
   const scope = collectionKey(organizationId, input.collectionId);
   const where = { organizationId_collectionId: scope };
+  const original = input.operation === 'original' ? await verifyOriginal(organizationId, input) : null;
   return processingTransaction(prisma, async (db: Db) => {
     if (input.operation === 'create') {
       const graph = { id: input.collectionId, organizationId, kind: 'EVIDENCE_COLLECTION' as const };
@@ -194,8 +213,11 @@ export function saveEvidence(organizationId: string, input: Edit) {
           const value = { purpose: input.purpose, mode: 'TEXT_COPY' as const, sourceHash: copy.sourceHash, ranges: copy.ranges };
           await db.lifeEvidenceDocument.upsert({ where: selectionWhere, create: { ...documentKey, ...value }, update: value });
         } else {
-          if (!originalPath(document)) throw new EvidenceError('The original file is unavailable. Choose a recorded text copy.', 422);
-          const value = { purpose: input.purpose, mode: 'ORIGINAL' as const, sourceHash: null, ranges: [] };
+          if (!original || document.filePath !== original.document.filePath || document.size !== original.document.size ||
+            document.updatedAt.getTime() !== original.document.updatedAt.getTime()) {
+            throw new EvidenceError('The original changed during review. Review the current file and select it again.', 409);
+          }
+          const value = { purpose: input.purpose, mode: 'ORIGINAL' as const, sourceHash: original.hash, ranges: [] };
           await db.lifeEvidenceDocument.upsert({ where: selectionWhere, create: { ...documentKey, ...value }, update: value });
         }
       }

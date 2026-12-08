@@ -45,3 +45,7 @@ Measure upload acknowledgement separately from time to first verified field and 
 
 - **A05 closed in the local recovery replay.** Uploads attach their dispatch record in the same transaction as the document. The reconciler recovered each seeded abandoned state. Both review paths rejected stale work, and the same approval did not create a second native reminder. Hosted queue signing, storage cleanup semantics and provider spend before commit require separate verification.
 - **A03 remains open for Phase 4.** New captures have versioned text and page spans. The legacy chunker and candidate-selection behavior remain separate retrieval work.
+
+## Phase 6 prerequisite
+
+- **A14 addressed in the isolated evidence-pack workflow.** An equal-length replacement previously passed the original export check. Original selections now bind to a SHA-256 digest, and packed bytes must match it. A managed original must also match the capture hash when selected. The forward migration keeps existing original selections readable. Selections without a digest require explicit review before export. The hosted storage and release checks remain open.
