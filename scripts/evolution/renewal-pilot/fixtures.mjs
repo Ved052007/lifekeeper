@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+const replacementStatement = 'This endorsement replaces the renewal notice deadline in the original schedule.';
+
 function packet({ id, insurer, number, vehicle, vin, other, otherVin, starts, ends, effective, before, after, distractor }) {
   const identity = ['Insurer: ' + insurer, 'Policy number: ' + number, 'VIN: ' + vin, 'Coverage term: ' + starts + ' to ' + ends];
   const document = (key, title, kind, asset, details, deadline) => ({
@@ -13,7 +15,7 @@ function packet({ id, insurer, number, vehicle, vin, other, otherVin, starts, en
   const documents = [
     document('schedule', 'Original policy schedule', 'schedule', vehicle, identity, before),
     document('endorsement', 'Renewal notice endorsement', 'endorsement', vehicle, [...identity,
-      'Endorsement effective: ' + effective, 'This endorsement replaces the renewal notice deadline in the original schedule.'], after),
+      'Endorsement effective: ' + effective, replacementStatement], after),
     document('other-vehicle', 'Second vehicle endorsement', 'endorsement', other,
       [...identity.slice(0, 2), 'VIN: ' + otherVin, identity[3], 'Endorsement effective: ' + effective], distractor),
   ];
@@ -65,19 +67,30 @@ export function calendar(packet) {
 
 const digest = data => createHash('sha256').update(data).digest('hex');
 const field = (text, label) => {
-  const lines = text.split('\n').filter(line => line.startsWith(label + ': '));
+  const lines = text.split(/\r?\n/).filter(line => line.startsWith(label + ': '));
   return lines.length === 1 ? lines[0].slice(label.length + 2) : null;
 };
 const identity = document => ['Insurer', 'Policy number', 'VIN', 'Coverage term'].map(label => field(document.pages[0], label));
 
+export function isStudyDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
 function deadline(document) {
-  const text = document.pages.join('\n\n');
-  const matches = [...text.matchAll(/^Renewal notice deadline: (\d{4}-\d{2}-\d{2})\.$/gm)];
-  if (matches.length !== 1) return null;
-  const [match] = matches;
-  const page = text.slice(0, match.index).split('\n\n').length;
-  const span = { document: document.key, title: document.title, sourceHash: digest(text),
-    date: match[1], quote: match[0], page, start: match.index, end: match.index + match[0].length };
+  let passage;
+  let offset = 0;
+  for (const [index, page] of document.pages.entries()) {
+    for (const match of page.matchAll(/^Renewal notice deadline: (\d{4}-\d{2}-\d{2})\.$/gm)) {
+      if (passage || !isStudyDate(match[1])) return null;
+      const start = offset + match.index;
+      passage = { date: match[1], quote: match[0], page: index + 1, start, end: start + match[0].length };
+    }
+    offset += page.length + 2;
+  }
+  if (!passage) return null;
+  const span = { document: document.key, title: document.title, sourceHash: digest(document.pages.join('\n\n')), ...passage };
   return { ...span, digest: digest(JSON.stringify(span)) };
 }
 
@@ -87,20 +100,22 @@ export function renewalReview(packet) {
   const [previous] = schedules;
   const previousIdentity = identity(previous);
   if (previousIdentity.some(value => !value)) return null;
-  const [starts, ends] = previousIdentity[3].split(' to ');
-  const matches = packet.documents.filter(document => {
-    if (document.kind !== 'endorsement' || !identity(document).every((value, index) => value && value === previousIdentity[index])) return false;
-    const effective = field(document.pages[0], 'Endorsement effective');
-    return effective && effective >= starts && effective < ends && effective <= packet.reviewDate;
-  });
+  const interval = previousIdentity[3].split(' to ');
+  const [starts, ends] = interval;
+  if (interval.length !== 2 || !isStudyDate(starts) || !isStudyDate(ends) || starts >= ends || !isStudyDate(packet.reviewDate)) return null;
+  const candidates = packet.documents.filter(document => document.kind === 'endorsement' &&
+    identity(document).every((value, index) => value && value === previousIdentity[index]))
+    .map(document => ({ document, effective: field(document.pages[0], 'Endorsement effective') }));
+  if (candidates.some(({ effective }) => !isStudyDate(effective))) return null;
+  const matches = candidates.filter(({ effective }) => effective >= starts && effective < ends && effective <= packet.reviewDate);
   const before = deadline(previous);
   const targets = packet.reminders.filter(reminder => reminder.vin === previousIdentity[2] && reminder.date === before?.date);
-  const alternatives = matches.map(deadline);
+  const alternatives = matches.map(({ document }) => document.pages[0].split(/\r?\n/).includes(replacementStatement) ? deadline(document) : null);
   if (!before || !alternatives.length || alternatives.some(span => !span) || targets.length !== 1) return null;
   const after = alternatives.length === 1 && alternatives[0].date !== before.date ? alternatives[0] : null;
   const [target] = targets;
   return {
-    id: digest(JSON.stringify([packet.id, before.digest, alternatives.map(span => span.digest), target.id, 'pilot-explicit-date-v1'])),
+    id: digest(JSON.stringify([packet.id, before.digest, alternatives.map(span => span.digest), target.id, 'pilot-explicit-date-v2'])),
     before, after, alternatives, target,
   };
 }

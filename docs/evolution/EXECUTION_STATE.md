@@ -206,6 +206,8 @@ Raw evidence lives under `.cache/evolution/phase-four-input-evidence`. `retrieva
 
 Evidence is under `.cache/evolution/phase-five-input-evidence`. Phase 5’s demand gate requires eight opt-in participants and 16 timed tasks. The 40-pair product holdout, application reminder and LifeGraph integration, and production worker replay remain pending. The Phase 4 real-provider and independent blinded evidence also remain open. The prototype never connected to the configured user database.
 
+A follow-up prototype evaluation ran `node scripts/evolution/renewal-pilot/evaluate-rule.mjs` on the same 48 labelled synthetic cases before and after the fixes. The baseline exited 1 with 16/30 exact suggestions and 16/24 eligible cases matched exactly. The corrected run exited 0 with 24/24 on both measures and 24/24 unsupported cases abstained. The fixes verify calendar dates and replacement authority in the fixture format and keep paragraph breaks from altering page numbers. The three-packet Chromium harness passed again at four widths. Raw reports and screenshots are in `.cache/evolution/renewal-rule-recheck-20261209-132615`. This scope covers the local prototype rule. The latest participant observation sheet still contains zero completed timed tasks.
+
 ## Phase 6 prerequisite — Evidence-pack byte integrity
 
 Phase 6 integration is **BLOCKED** on the Phase 5 renewal decision workflow and its acceptance evidence. Rechecked `30d1c49`, the updated master plan and the pilot scorer. `node scripts/evolution/renewal-pilot/score.mjs` exited 2 with zero of 16 observed tasks. The independent A14 pack integrity prerequisite was scoped to the existing evidence selection and export route. The participant study and the product’s 40-pair holdout remain open.

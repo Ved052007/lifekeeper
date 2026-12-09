@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
-import { calendar, packets, renewalReview } from './fixtures.mjs';
+import { calendar, isStudyDate, packets, renewalReview } from './fixtures.mjs';
 
 async function pdf(source) {
   const document = await PDFDocument.create({ updateMetadata: false });
@@ -28,11 +28,6 @@ function send(response, status, mime, body) {
 }
 
 const json = (response, status, value) => send(response, status, 'application/json; charset=utf-8', JSON.stringify(value));
-const date = value => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  const parsed = new Date(value + 'T00:00:00Z');
-  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
-};
 
 async function body(request) {
   let length = 0;
@@ -55,7 +50,7 @@ function transition(state, intent) {
   if (undo ? !['approved', 'corrected'].includes(decision) : !open) return [409, { error: 'This review has already been decided.' }];
   if (!update && !undo && action !== 'defer' && action !== 'reject') return [400, { error: 'Unknown decision.' }];
   if (update && !review.after) return [409, { error: 'The controlling deadline needs review before a reminder can change.' }];
-  if (action === 'correct' && !date(intent.date)) return [400, { error: 'Use a valid calendar date.' }];
+  if (action === 'correct' && !isStudyDate(intent.date)) return [400, { error: 'Use a valid calendar date.' }];
   const committedDate = action === 'correct' ? intent.date : undo ? review.before.date : update ? review.after.date : null;
   const nextDecision = { approve: 'approved', correct: 'corrected', undo: 'undone', defer: 'deferred', reject: 'rejected' }[action];
   const next = {
