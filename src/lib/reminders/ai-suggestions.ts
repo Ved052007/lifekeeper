@@ -307,6 +307,8 @@ export async function approveReminderSuggestion(
     dueDate: effectiveDueDate,
     reminderLeadDays: effectiveLead,
     priority: effectivePriority,
+    isRecurring: false,
+    recurrenceRule: 'NONE',
     documentId,
     subscriptionId,
     billId,

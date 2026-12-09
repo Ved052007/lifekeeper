@@ -70,7 +70,7 @@ export async function GET(request: NextRequest) {
 
     // Get organization ID from user
     const userOrganization = await db.user.findFirst({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       include: { organization: true }
     });
 
@@ -296,7 +296,7 @@ export async function POST(request: NextRequest) {
 
     // Get organization ID from user
     const userOrganization = await db.user.findFirst({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       include: { organization: true }
     });
 

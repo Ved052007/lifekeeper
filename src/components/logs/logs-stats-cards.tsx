@@ -22,8 +22,13 @@ interface LogsStatsCardsProps {
 }
 
 export function LogsStatsCards({ data }: LogsStatsCardsProps) {
+  const safeActionsByType = data?.actionsByType ?? {};
+  const safeActionsByCategory = data?.actionsByCategory ?? {};
+  const safeRecentActivity = Array.isArray(data?.recentActivity) ? data.recentActivity : [];
+  const totalActions = typeof data?.totalActions === 'number' ? data.totalActions : 0;
+
   const getTopAction = () => {
-    const entries = Object.entries(data.actionsByType);
+    const entries = Object.entries(safeActionsByType);
     if (entries.length === 0) return null;
     
     const [topAction, count] = entries.reduce((a, b) => 
@@ -36,7 +41,7 @@ export function LogsStatsCards({ data }: LogsStatsCardsProps) {
   const getActivityTrend = () => {
     // Simple trend calculation based on recent activity
     const now = new Date();
-    const last24h = data.recentActivity.filter(log => {
+    const last24h = safeRecentActivity.filter(log => {
       try {
         const logTime = new Date(log.createdAt || log.timestamp);
         if (isNaN(logTime.getTime())) {
@@ -50,7 +55,7 @@ export function LogsStatsCards({ data }: LogsStatsCardsProps) {
       }
     }).length;
     
-    const prev24h = data.recentActivity.filter(log => {
+    const prev24h = safeRecentActivity.filter(log => {
       try {
         const logTime = new Date(log.createdAt || log.timestamp);
         if (isNaN(logTime.getTime())) {
@@ -80,7 +85,7 @@ export function LogsStatsCards({ data }: LogsStatsCardsProps) {
           <Activity className="h-4 w-4 text-muted-foreground" />
         </CardHeader>
         <CardContent>
-          <div className="text-2xl font-bold">{data.totalActions.toLocaleString()}</div>
+          <div className="text-2xl font-bold">{totalActions.toLocaleString()}</div>
           <p className="text-xs text-muted-foreground mt-1">
             All your activities
           </p>
@@ -120,7 +125,7 @@ export function LogsStatsCards({ data }: LogsStatsCardsProps) {
         </CardHeader>
         <CardContent>
           <div className="text-2xl font-bold">
-            {data.actionsByCategory.SECURITY || 0}
+            {safeActionsByCategory.SECURITY || 0}
           </div>
           <p className="text-xs text-muted-foreground mt-1">
             Login, logout, and security actions

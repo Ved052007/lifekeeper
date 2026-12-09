@@ -189,7 +189,7 @@ export async function POST(request: NextRequest) {
         'Invalid request data',
         400,
         'VALIDATION_ERROR',
-        { errors: error.errors }
+        { errors: error.issues }
       );
     }
 

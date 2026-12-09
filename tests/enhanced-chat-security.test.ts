@@ -1,6 +1,5 @@
 import { NextRequest } from 'next/server';
 import { POST } from '@/app/api/v1/ai/enhanced-chat/route';
-import { auth } from '@clerk/nextjs/server';
 import { db } from '@/lib/db';
 import { AIServiceManager } from '@/lib/ai/ai-service-manager';
 import { guardUsage } from '@/lib/billing/usage-guard';
@@ -15,13 +14,13 @@ const request = (body: unknown) => new NextRequest('https://example.test/api/v1/
 const message = { role: 'user', content: 'Explain this document' };
 beforeEach(() => {
   jest.clearAllMocks();
-  (auth as jest.Mock).mockResolvedValue({ userId: 'clerk-a' });
+  jest.requireMock<{ auth: jest.Mock }>('@clerk/nextjs/server').auth.mockResolvedValue({ userId: 'clerk-a' });
   (db.user.findUnique as jest.Mock).mockResolvedValue({ id: 'internal-a', organizationId: 'tenant-a' });
   (guardUsage as jest.Mock).mockResolvedValue(null);
   (AIServiceManager.getInstance as jest.Mock).mockReturnValue({ generateCompletion });
 });
 test('unauthenticated chat never initializes a provider or accesses a tenant', async () => {
-  (auth as jest.Mock).mockResolvedValue({ userId: null });
+  jest.requireMock<{ auth: jest.Mock }>('@clerk/nextjs/server').auth.mockResolvedValue({ userId: null });
   expect((await POST(request({ messages: [message] }))).status).toBe(401);
   expect(db.user.findUnique).not.toHaveBeenCalled();
   expect(AIServiceManager.getInstance).not.toHaveBeenCalled();

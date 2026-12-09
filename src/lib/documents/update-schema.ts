@@ -10,7 +10,7 @@ const entityInputSchema = z.object({
   startOffset: z.number().int().min(0).optional(),
   endOffset: z.number().int().min(0).optional(),
   context: z.string().nullable().optional(),
-  metadata: z.record(z.unknown()).nullable().optional(),
+  metadata: z.record(z.string(), z.unknown()).nullable().optional(),
 });
 
 export const DocumentUpdateSchema = z
@@ -23,9 +23,9 @@ export const DocumentUpdateSchema = z
     workflowStatus: z.string().optional(),
     restore: z.boolean().optional(),
     source: z.string().optional(),
-    content: z.record(z.unknown()).optional(),
-    analysis: z.record(z.unknown()).optional(),
-    contractAnalysis: z.record(z.unknown()).optional(),
+    content: z.record(z.string(), z.unknown()).optional(),
+    analysis: z.record(z.string(), z.unknown()).optional(),
+    contractAnalysis: z.record(z.string(), z.unknown()).optional(),
     entities: z
       .union([
         z.array(entityInputSchema),
@@ -34,9 +34,9 @@ export const DocumentUpdateSchema = z
       .optional(),
     aiData: z
       .object({
-        content: z.record(z.unknown()).optional(),
-        structure: z.record(z.unknown()).optional(),
-        analysis: z.record(z.unknown()).optional(),
+        content: z.record(z.string(), z.unknown()).optional(),
+        structure: z.record(z.string(), z.unknown()).optional(),
+        analysis: z.record(z.string(), z.unknown()).optional(),
       })
       .passthrough()
       .optional(),

@@ -30,6 +30,37 @@ export interface TrackUsageInput {
   metadata?: Record<string, any>
 }
 
+function defaultMonthlyPeriod(now = new Date()): { periodStart: Date; periodEnd: Date } {
+  return {
+    periodStart: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)),
+    periodEnd: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0)),
+  }
+}
+
+function resolveQuotaByType(
+  usageType: UsageType,
+  readQuota: (key: string) => number
+): number {
+  switch (usageType) {
+    case PrismaUsageType.AI_QUERY:
+    case PrismaUsageType.AI_REQUESTS:
+      return readQuota('aiCreditsPerMonth')
+    case PrismaUsageType.DOCUMENT_PROCESSING:
+      return readQuota('documentsPerMonth')
+    case PrismaUsageType.API_CALL:
+      return readQuota('apiCallsPerMonth')
+    case PrismaUsageType.EXPORT:
+      return readQuota('exportLimit')
+    case PrismaUsageType.SAVED_FILTER:
+    case PrismaUsageType.SAVED_SEARCH:
+      return readQuota('savedSearches')
+    case PrismaUsageType.USER_SEAT:
+      return readQuota('seats')
+    default:
+      return readQuota('matchScoreCalculations')
+  }
+}
+
 export class UsageTrackingService {
   static async getBillingPeriod(organizationId: string): Promise<{
     periodStart: Date
@@ -55,14 +86,47 @@ export class UsageTrackingService {
       }
     }
 
-    const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0))
-    const periodEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0))
-    return { periodStart, periodEnd }
+    return defaultMonthlyPeriod(now)
+  }
+
+  private static resolveLimitFromSubscription(
+    sub: { planType?: string | null; limits?: unknown } | null | undefined,
+    usageType: UsageType
+  ): { limit: number; planType: string } | null {
+    const rawLimits = sub?.limits as Record<string, unknown> | undefined
+    if (!rawLimits || typeof rawLimits !== 'object') return null
+
+    const planType = (sub?.planType as string) || 'STARTER'
+    const readQuota = (key: string): number => {
+      const val = rawLimits[key]
+      return typeof val === 'number' && Number.isFinite(val) ? val : 0
+    }
+    return { limit: resolveQuotaByType(usageType, readQuota), planType }
+  }
+
+  private static resolvePlanDefaultLimit(
+    rawPlanType: string | null | undefined,
+    usageType: UsageType
+  ): { limit: number; planType: string } {
+    let planType: SubscriptionPlan = 'STARTER'
+    if (rawPlanType && SUBSCRIPTION_PLANS && rawPlanType in SUBSCRIPTION_PLANS) {
+      planType = rawPlanType as SubscriptionPlan
+    }
+    const plan = SUBSCRIPTION_PLANS?.[planType]
+    if (!plan?.limits) {
+      return { limit: 0, planType }
+    }
+    const limits = plan.limits as unknown as Record<string, number>
+    return {
+      limit: resolveQuotaByType(usageType, (key) => limits[key] ?? 0),
+      planType,
+    }
   }
 
   private static async getLimitForUsageType(
     organizationId: string,
-    usageType: UsageType
+    usageType: UsageType,
+    fallbackPlanType?: string | null
   ): Promise<{ limit: number; planType: string }> {
     const sub = await db.subscription
       .findFirst({
@@ -75,86 +139,42 @@ export class UsageTrackingService {
       })
       .catch(() => null)
 
-    const rawLimits = sub?.limits as Record<string, unknown> | undefined
-    if (rawLimits && typeof rawLimits === 'object') {
-      const planType = (sub?.planType as string) || 'STARTER'
-      const readQuota = (key: string): number => {
-        const val = rawLimits[key]
-        return typeof val === 'number' && Number.isFinite(val) ? val : 0
-      }
+    const fromSub = this.resolveLimitFromSubscription(sub, usageType)
+    if (fromSub) return fromSub
 
-      switch (usageType) {
-        case PrismaUsageType.AI_QUERY:
-        case PrismaUsageType.AI_REQUESTS:
-          return { limit: readQuota('aiCreditsPerMonth'), planType }
-        case PrismaUsageType.DOCUMENT_PROCESSING:
-          return { limit: readQuota('documentsPerMonth'), planType }
-        case PrismaUsageType.API_CALL:
-          return { limit: readQuota('apiCallsPerMonth'), planType }
-        case PrismaUsageType.EXPORT:
-          return { limit: readQuota('exportLimit'), planType }
-        case PrismaUsageType.SAVED_FILTER:
-        case PrismaUsageType.SAVED_SEARCH:
-          return { limit: readQuota('savedSearches'), planType }
-        case PrismaUsageType.USER_SEAT:
-          return { limit: readQuota('seats'), planType }
-        default:
-          return { limit: readQuota('matchScoreCalculations'), planType }
+    let rawPlan = fallbackPlanType ?? null
+    if (!rawPlan) {
+      try {
+        const org = await db.organization?.findUnique?.({
+          where: { id: organizationId },
+          select: { planType: true },
+        })
+        rawPlan = org?.planType ?? null
+      } catch {
+        // Use starter defaults
       }
     }
 
-    let planType: SubscriptionPlan = 'STARTER'
-    try {
-      const org = await db.organization?.findUnique?.({
-        where: { id: organizationId },
-        select: { planType: true },
-      })
-      if (org?.planType && SUBSCRIPTION_PLANS && org.planType in SUBSCRIPTION_PLANS) {
-        planType = org.planType as SubscriptionPlan
-      }
-    } catch {
-      // Use starter defaults
-    }
-
-    const plan = SUBSCRIPTION_PLANS?.[planType]
-    if (!plan?.limits) {
-      return { limit: 0, planType }
-    }
-    switch (usageType) {
-      case PrismaUsageType.AI_QUERY:
-      case PrismaUsageType.AI_REQUESTS:
-        return { limit: plan.limits.aiCreditsPerMonth, planType }
-      case PrismaUsageType.DOCUMENT_PROCESSING:
-        return { limit: plan.limits.documentsPerMonth, planType }
-      case PrismaUsageType.API_CALL:
-        return { limit: plan.limits.apiCallsPerMonth, planType }
-      case PrismaUsageType.EXPORT:
-        return { limit: plan.limits.exportLimit, planType }
-      case PrismaUsageType.SAVED_FILTER:
-      case PrismaUsageType.SAVED_SEARCH:
-        return { limit: plan.limits.savedSearches, planType }
-      case PrismaUsageType.USER_SEAT:
-        return { limit: plan.limits.seats, planType }
-      default:
-        return { limit: plan.limits.matchScoreCalculations, planType }
-    }
+    return this.resolvePlanDefaultLimit(rawPlan, usageType)
   }
 
   static async trackUsage(input: TrackUsageInput): Promise<void> {
     try {
-      const [{ periodStart, periodEnd }, sub] = await Promise.all([
-        this.getBillingPeriod(input.organizationId),
-        db.subscription
-          .findFirst({
-            where: {
-              organizationId: input.organizationId,
-              status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
-            },
-            orderBy: { createdAt: 'desc' },
-            select: { id: true },
-          })
-          .catch(() => null),
-      ])
+      const now = new Date()
+      const sub = await db.subscription
+        .findFirst({
+          where: {
+            organizationId: input.organizationId,
+            status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, currentPeriodStart: true, currentPeriodEnd: true },
+        })
+        .catch(() => null)
+      const { periodStart, periodEnd } =
+        sub && sub.currentPeriodEnd && sub.currentPeriodEnd > now
+          ? { periodStart: sub.currentPeriodStart, periodEnd: sub.currentPeriodEnd }
+          : defaultMonthlyPeriod(now)
       await db.usageRecord.create({
         data: {
           organizationId: input.organizationId,
@@ -219,26 +239,105 @@ export class UsageTrackingService {
   static async checkUsageLimit(
     organizationId: string,
     usageType: UsageType,
-    quantity = 1
+    quantity = 1,
+    options?: { fallbackPlanType?: string | null }
   ): Promise<UsageCheckResult> {
-    const [{ periodStart, periodEnd }, { limit, planType }] = await Promise.all([
-      this.getBillingPeriod(organizationId),
-      this.getLimitForUsageType(organizationId, usageType),
-    ])
-
+    let limit = 0
+    let planType = 'STARTER'
     let currentUsage = 0
-    try {
-      const agg = await db.usageRecord.aggregate({
-        where: {
-          organizationId,
-          usageType,
-          createdAt: { gte: periodStart, lte: periodEnd },
-        },
-        _sum: { quantity: true },
-      })
-      currentUsage = agg._sum.quantity ?? 0
-    } catch {
-      currentUsage = 0
+
+    if (this.getBillingPeriod !== defaultGetBillingPeriod) {
+      const [{ periodStart, periodEnd }, limitInfo] = await Promise.all([
+        this.getBillingPeriod(organizationId),
+        this.getLimitForUsageType(organizationId, usageType, options?.fallbackPlanType),
+      ])
+      limit = limitInfo.limit
+      planType = limitInfo.planType
+      try {
+        const agg = await db.usageRecord.aggregate({
+          where: {
+            organizationId,
+            usageType,
+            createdAt: { gte: periodStart, lte: periodEnd },
+          },
+          _sum: { quantity: true },
+        })
+        currentUsage = agg._sum.quantity ?? 0
+      } catch {
+        currentUsage = 0
+      }
+    } else {
+      const now = new Date()
+      const { periodStart: defaultStart, periodEnd: defaultEnd } = defaultMonthlyPeriod(now)
+      const [sub, org, defaultAgg] = await Promise.all([
+        db.subscription.findFirst({
+          where: {
+            organizationId,
+            status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] },
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true, currentPeriodStart: true, currentPeriodEnd: true, planType: true, limits: true },
+        }),
+        options?.fallbackPlanType
+          ? Promise.resolve(null)
+          : Promise.resolve(
+              db.organization?.findUnique?.({
+                where: { id: organizationId },
+                select: { planType: true },
+              }) ?? null
+            ).catch(() => null),
+        db.usageRecord
+          .aggregate({
+            where: {
+              organizationId,
+              usageType,
+              createdAt: { gte: defaultStart, lte: defaultEnd },
+            },
+            _sum: { quantity: true },
+          })
+          .catch(() => ({ _sum: { quantity: 0 } })),
+      ])
+
+      if (sub) {
+        if (!sub.currentPeriodEnd || sub.currentPeriodEnd <= now) {
+          throw new Error('Subscription billing period is stale and must be synchronized')
+        }
+        const fromSub = this.resolveLimitFromSubscription(sub, usageType)
+        const limitInfo =
+          fromSub ??
+          this.resolvePlanDefaultLimit(options?.fallbackPlanType ?? org?.planType, usageType)
+        limit = limitInfo.limit
+        planType = limitInfo.planType
+
+        const sameWindow =
+          sub.currentPeriodStart.getTime() === defaultStart.getTime() &&
+          sub.currentPeriodEnd.getTime() === defaultEnd.getTime()
+        if (sameWindow) {
+          currentUsage = defaultAgg?._sum?.quantity ?? 0
+        } else {
+          try {
+            const agg = await db.usageRecord.aggregate({
+              where: {
+                organizationId,
+                usageType,
+                createdAt: { gte: sub.currentPeriodStart, lte: sub.currentPeriodEnd },
+              },
+              _sum: { quantity: true },
+            })
+            currentUsage = agg._sum.quantity ?? 0
+          } catch {
+            currentUsage = 0
+          }
+        }
+      } else {
+        const limitInfo = this.resolvePlanDefaultLimit(
+          options?.fallbackPlanType ?? org?.planType,
+          usageType
+        )
+        limit = limitInfo.limit
+        planType = limitInfo.planType
+        currentUsage = defaultAgg?._sum?.quantity ?? 0
+      }
     }
 
     if (limit < 0) {
@@ -283,9 +382,10 @@ export class UsageTrackingService {
   static async checkUsageLimitWithDetails(
     organizationId: string,
     usageType: UsageType,
-    quantity = 1
+    quantity = 1,
+    options?: { fallbackPlanType?: string | null }
   ): Promise<UsageCheckResult> {
-    return this.checkUsageLimit(organizationId, usageType, quantity)
+    return this.checkUsageLimit(organizationId, usageType, quantity, options)
   }
 
   static async enforceUsageLimit(
@@ -351,3 +451,5 @@ export class UsageTrackingService {
     return result.count
   }
 }
+
+const defaultGetBillingPeriod = UsageTrackingService.getBillingPeriod

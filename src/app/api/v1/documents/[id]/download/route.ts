@@ -3,6 +3,7 @@ import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/db'
 import { supabaseAdmin } from '@/lib/supabase'
 import { downloadFileWithFallback } from '@/lib/storage/path-utils'
+import { canAccessDocument } from '@/lib/security/access-policy'
 
 /**
  * @swagger
@@ -89,7 +90,7 @@ export async function GET(
 
     const user = await prisma.user.findUnique({
       where: { clerkId: userId, deletedAt: null },
-      select: { id: true, organizationId: true },
+      select: { id: true, organizationId: true, role: true },
     })
 
     if (!user) {
@@ -111,6 +112,9 @@ export async function GET(
         select: {
           id: true,
           organizationId: true,
+          uploadedById: true,
+          deletedAt: true,
+          sharing: true,
           filePath: true,
           name: true,
           mimeType: true,
@@ -131,15 +135,13 @@ export async function GET(
       return NextResponse.json({ error: 'Document not found' }, { status: 404 })
     }
 
-    // Verify user has access to the document's organization
-    if (document.organizationId !== user.organizationId) {
+    // Verify user has READ access to the document
+    if (!canAccessDocument(user, document, 'READ')) {
       return NextResponse.json({ error: 'Access denied' }, { status: 403 })
     }
 
     // Check if this is a created document (virtual path) vs uploaded document (real file)
-    const isCreatedDocument =
-      document.filePath?.startsWith('/documents/') ||
-      !document.filePath?.includes('.')
+    const isCreatedDocument = Boolean(document.filePath?.startsWith('/documents/'))
 
     if (isCreatedDocument) {
       let content = ''

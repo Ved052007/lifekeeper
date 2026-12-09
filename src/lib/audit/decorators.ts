@@ -94,7 +94,7 @@ export function AuditDataAccess(eventType: AuditEventType, resourceType?: string
 export function AuditSecurityEvent(eventType: AuditEventType) {
   return AuditLog(eventType, {
     category: AuditCategory.SECURITY,
-    severity: AuditSeverity.WARNING,
+    severity: AuditSeverity.WARN,
     includeArgs: true,
   });
 }
@@ -102,7 +102,7 @@ export function AuditSecurityEvent(eventType: AuditEventType) {
 export function AuditCriticalOperation(eventType: AuditEventType, resourceType?: string) {
   return AuditLog(eventType, {
     category: AuditCategory.USER_MANAGEMENT,
-    severity: AuditSeverity.WARNING,
+    severity: AuditSeverity.WARN,
     resourceType,
     includeArgs: true,
     includeResult: true,

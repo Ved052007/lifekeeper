@@ -10,6 +10,7 @@ import {
   useWorkspaceNavigation,
   type DashboardOverviewResponse,
 } from "@/lib/queries/dashboard-overview"
+import { RECORDS_SUMMARY_QUERY_KEY } from "@/lib/queries/records-summary"
 
 const GlobalSearchDialog = dynamic(
   () =>
@@ -86,6 +87,9 @@ export function LifekeeperShell({
 
   const handleUploadSuccess = React.useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY })
+    void queryClient.invalidateQueries({ queryKey: ['vault-documents'] })
+    void queryClient.invalidateQueries({ queryKey: ['vault-folders'] })
+    void queryClient.invalidateQueries({ queryKey: RECORDS_SUMMARY_QUERY_KEY })
     onDocumentUploaded?.()
   }, [queryClient, onDocumentUploaded])
 

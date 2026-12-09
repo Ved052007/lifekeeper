@@ -6,7 +6,6 @@ const clientCache = {
   flush: async () => false,
 };
 async function getCacheService() { return typeof window === 'undefined' ? (await import('./redis')).default : clientCache; }
-async function getUsageTracker() { return typeof window === 'undefined' ? (await import('./usage-tracker')).usageTracker : { trackCacheHit: async (..._args: unknown[]) => {}, trackCacheMiss: async (..._args: unknown[]) => {} }; }
 
 export interface CacheOptions {
   ttl?: number;
@@ -79,11 +78,6 @@ class CacheManager {
     const cached = await this.get<T>(key, options);
 
     if (cached !== null) {
-      // Cache hit - track usage
-      if (options.userId && !options.skipBilling) {
-        await (await getUsageTracker()).trackCacheHit(options.userId, key, options.organizationId);
-      }
-
       return {
         data: cached,
         cached: true,
@@ -97,11 +91,6 @@ class CacheManager {
 
       // Store in cache
       await this.set(key, data, options);
-
-      // Track usage
-      if (options.userId && !options.skipBilling) {
-        await (await getUsageTracker()).trackCacheMiss(options.userId, key, options.organizationId);
-      }
 
       return {
         data,

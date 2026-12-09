@@ -60,13 +60,15 @@ export async function POST(request: NextRequest) {
     }
     const validation = validateFile(file, fileUpload.maxSize);
     if (!validation.isValid) return NextResponse.json({ error: validation.error }, { status: 400, headers: privateHeaders });
-    const usageError = await guardUsage(organizationId, UsageType.DOCUMENT_PROCESSING);
+    const usageError = await guardUsage(organizationId, UsageType.DOCUMENT_PROCESSING, 1, {
+      fallbackPlanType: user.organization?.planType,
+    });
     if (usageError) return usageError;
     const mimeType = getEffectiveMimeType(validation);
     const mode = form.get('inbox') === 'true' ? 'inbox' : 'vault';
     const result = await captureDocument({
       organizationId, uploadedById: user.id, mode, bytes: Buffer.from(await file.arrayBuffer()),
-      name: name?.trim() || file.name, mimeType, documentType: documentType ?? 'OTHER',
+      name: (name?.trim() || file.name).slice(0, 255), mimeType, documentType: documentType ?? 'OTHER',
       folderId: folderId === 'null' ? null : folderId, tags,
     });
     const { document, duplicate } = result;

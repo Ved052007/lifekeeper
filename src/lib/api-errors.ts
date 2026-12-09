@@ -99,7 +99,7 @@ export function handleApiError(error: unknown): NextResponse<ApiErrorResponse> {
         success: false,
         error: 'Validation failed',
         code: 'VALIDATION_ERROR',
-        details: error.errors.map(err => ({
+        details: error.issues.map(err => ({
           field: err.path.join('.'),
           message: err.message,
           code: err.code

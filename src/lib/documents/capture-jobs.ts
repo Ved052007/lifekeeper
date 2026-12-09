@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { after } from 'next/server';
 import type { DocumentCapture, Prisma, WorkflowStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { inngest } from '@/lib/inngest/client';
@@ -40,7 +41,20 @@ export async function failCapture(
   await tx.documentCapture.update({ where: { id: run.id }, data: { state: 'FAILED', leaseToken: null } });
 }
 
-export async function dispatchCapture(id: string, organizationId: string) {
+const INNGEST_AUTH_COOLDOWN_MS = 5 * 60_000;
+let inngestUnavailableUntil = 0;
+
+function isInngestAuthError(error: unknown): boolean {
+  const err = error as { status?: number; message?: string } | null;
+  const msg = err?.message ?? '';
+  return err?.status === 401 || err?.status === 403 || /\b40[13]\b|event key not found/i.test(msg);
+}
+
+export async function dispatchCapture(
+  id: string,
+  organizationId: string,
+  options?: { allowDirectFallback?: boolean }
+) {
   const run = await processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
     const now = new Date();
     const current = await tx.documentCapture.findFirst({
@@ -63,16 +77,52 @@ export async function dispatchCapture(id: string, organizationId: string) {
   });
   if (!run) return;
 
+  const envName = process.env['NODE_ENV'];
+  const canDirectFallback =
+    options?.allowDirectFallback === true ||
+    (options?.allowDirectFallback !== false && envName !== 'test');
+
+  if (canDirectFallback && Date.now() < inngestUnavailableUntil) {
+    await prisma.documentCapture.updateMany({
+      where: { id, organizationId, state: 'DELIVERED', attempts: run.attempts },
+      data: { state: 'QUEUED', dueAt: new Date() },
+    });
+    const { processCapturedDocument } = await import('./process-capture');
+    await processCapturedDocument(id, organizationId, run.targetId);
+    return;
+  }
+
   try {
     await inngest.send({
       name: captureEvent, id: `${id}:${run.attempts}`,
       data: { documentId: run.targetId, organizationId, runId: id },
     });
-  } catch {
+  } catch (error) {
+    if (canDirectFallback && isInngestAuthError(error)) {
+      inngestUnavailableUntil = Date.now() + INNGEST_AUTH_COOLDOWN_MS;
+    }
+    if (canDirectFallback) {
+      await prisma.documentCapture.updateMany({
+        where: { id, organizationId, state: 'DELIVERED', attempts: run.attempts },
+        data: { state: 'QUEUED', dueAt: new Date() },
+      });
+      const { processCapturedDocument } = await import('./process-capture');
+      await processCapturedDocument(id, organizationId, run.targetId);
+      return;
+    }
     await prisma.documentCapture.updateMany({
       where: { id, organizationId, state: 'DELIVERED', attempts: run.attempts },
       data: { state: 'QUEUED', dueAt: later(Math.min(15 * 60_000, 15_000 * 2 ** (run.attempts - 1))) },
     });
+  }
+}
+
+export async function scheduleCaptureDispatch(id: string, organizationId: string) {
+  const run = () => dispatchCapture(id, organizationId).catch(() => console.warn('Capture dispatch deferred'));
+  try {
+    after(run);
+  } catch {
+    await run();
   }
 }
 

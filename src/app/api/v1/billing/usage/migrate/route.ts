@@ -74,7 +74,7 @@ export async function POST(request: NextRequest) {
 
     // Get organization ID from user
     const userOrganization = await db.user.findFirst({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       include: { organization: true }
     });
 
@@ -246,7 +246,7 @@ export async function GET(request: NextRequest) {
 
     // Get organization ID from user
     const userOrganization = await db.user.findFirst({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       include: { organization: true }
     });
 
@@ -258,8 +258,10 @@ export async function GET(request: NextRequest) {
 
     // Get pagination parameters
     const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '10');
-    const offset = parseInt(searchParams.get('offset') || '0');
+    const parsedLimit = Number.parseInt(searchParams.get('limit') || '10', 10);
+    const parsedOffset = Number.parseInt(searchParams.get('offset') || '0', 10);
+    const limit = Number.isFinite(parsedLimit) ? Math.min(100, Math.max(1, parsedLimit)) : 10;
+    const offset = Number.isFinite(parsedOffset) ? Math.max(0, parsedOffset) : 0;
 
     // Get migration history
     const [migrations, total] = await Promise.all([

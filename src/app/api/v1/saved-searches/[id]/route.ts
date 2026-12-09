@@ -144,7 +144,7 @@ const UpdateSavedSearchSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100, 'Name must be 100 characters or less').optional(),
   description: z.string().max(500, 'Description must be 500 characters or less').optional(),
   category: z.string().max(50, 'Category must be 50 characters or less').optional(),
-  filters: z.record(z.any()).describe('SearchFilters object containing filter criteria').optional(),
+  filters: z.record(z.string(), z.any()).describe('SearchFilters object containing filter criteria').optional(),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Color must be a valid hex color').optional(),
   icon: z.string().max(50, 'Icon must be 50 characters or less').optional(),
   isDefault: z.boolean().optional(),
@@ -360,7 +360,7 @@ export async function PUT(request: NextRequest, props: { params: Promise<{ id: s
       return NextResponse.json({
         success: false,
         error: 'Invalid request data',
-        details: error.errors
+        details: error.issues
       }, { status: 400 })
     }
 

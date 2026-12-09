@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
 import { gunzipSync } from 'node:zlib';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { browserReplay } from './phase-zero-browser.mjs';
 import { localDatabase, seedDatabase } from './phase-zero-db.mjs';
-import { fixtureEnvironment, fixtureIds, identityHeader, launch, localPort, replaceFixtureFile, snapshot, stop, until, waitForHTTP } from './phase-zero-local.mjs';
+import { clerkKeys, fixtureEnvironment, fixtureIds, identityHeader, launch, localPort, replaceFixtureFile, snapshot, stop, until, waitForHTTP } from './phase-zero-local.mjs';
 import { replayPolicy, requests } from './phase-zero-policy.mjs';
 import { replayPhaseOne } from './phase-one-acceptance.mjs';
 import { readLegacyDocument, replayRetiredRoutes } from './phase-two-acceptance.mjs';
@@ -13,18 +14,22 @@ import { replayPhaseThree } from './phase-three-acceptance.mjs';
 import { replayPhaseFour } from './phase-four-acceptance.mjs';
 import { replayEvidenceIntegrity } from './evidence-integrity-acceptance.mjs';
 import { replayPhaseSix } from './phase-six-acceptance.mjs';
+import { measureCapacity } from './phase-seven-capacity.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
+const phase = process.argv[3];
+const capacity = phase === '--phase-seven-capacity';
+const phaseSeven = phase === '--phase-seven';
+const stripeFixture = { STRIPE_SECRET_KEY: 'sk_test_lifekeeper_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_lifekeeper_fixture' };
 const queueExe = process.env.PHASE0_INNGEST;
-assert.ok(queueExe && path.isAbsolute(queueExe) && existsSync(queueExe), 'Set PHASE0_INNGEST to the Inngest executable');
+if (!capacity) assert.ok(queueExe && path.isAbsolute(queueExe) && existsSync(queueExe), 'Set PHASE0_INNGEST to the Inngest executable');
 const browserExe = process.env.PHASE0_CHROMIUM;
 if (browserExe) assert.ok(path.isAbsolute(browserExe) && existsSync(browserExe), 'Use the full Chromium executable path');
 const nonce = randomBytes(24).toString('hex');
 const dev = path.join(output, `dev-${process.pid}`);
 mkdirSync(dev);
-const phase = process.argv[3];
-const phaseSix = phase === '--phase-six';
+const phaseSix = phase === '--phase-six' || phaseSeven;
 const integrityReplay = phase === '--evidence-integrity' || phaseSix;
 const retrievalReplay = phase === '--phase-four' || integrityReplay || phaseSix;
 const captureReplay = phase === '--phase-three' || retrievalReplay;
@@ -65,7 +70,11 @@ function fontFixture() {
   return file;
 }
 
-// Only this development copy uses the fixture identity. The build and smoke use the untouched snapshot.
+// The isolated copy uses fixture identity. The release artifact and standalone smoke use the untouched snapshot.
+if (capacity) {
+  replaceFixtureFile(dev, 'next.config.mjs', "const useClerkStubs = process.env.NODE_ENV !== 'production' && !hasClerkKeys;",
+    'const useClerkStubs = true;');
+}
 replaceFixtureFile(dev, 'src/lib/stubs/clerk-server.ts', 'export async function auth() {\n  return {\n    userId: null as string | null,',
   `export async function auth() {\n  const { headers, cookies } = await import('next/headers');\n` +
   `  const token = (await headers()).get('${identityHeader}') || (await cookies()).get('${identityHeader}')?.value;\n` +
@@ -95,8 +104,9 @@ writeFileSync(telemetry, `const fs = require('node:fs');\n` +
 
 const runReport = { revision: manifest.head, passed: [], capture: [], browser: null, provider: { configured: false,
   externalCalls: 0, inputTokens: 0, outputTokens: 0, boundary: 'No provider credentials. Node global fetch blocked external HTTP(S). Hosted usage unmeasured.' } };
-let database, next, queue;
+let database, next, queue, fixtureBuild;
 async function cleanup() {
+  stop(fixtureBuild);
   stop(queue);
   stop(next);
   await database?.close();
@@ -119,45 +129,85 @@ try {
     NEXT_PUBLIC_APP_URL: origin, NEXT_PUBLIC_API_URL: `${origin}/api`, INNGEST_DEV: 'true', INNGEST_BASE_URL: queueOrigin,
     INNGEST_EVENT_KEY: 'phase-zero-local', NODE_OPTIONS: `--require="${telemetry.split(path.sep).join('/')}" --max-old-space-size=4096` });
   environment.NEXT_FONT_GOOGLE_MOCKED_RESPONSES = fontFixture();
+  if (phaseSeven) Object.assign(environment, stripeFixture);
+  const nextBin = path.join(project, 'node_modules', 'next', 'dist', 'bin', 'next');
+  let args = [nextBin, 'dev', '--webpack', '-H', 'localhost', '-p', String(port)];
+  let serverDir = dev;
+  if (capacity) {
+    Object.assign(environment, clerkKeys, { NODE_ENV: 'production', HOSTNAME: 'localhost', PORT: String(port) });
+    fixtureBuild = launch(process.execPath, [nextBin, 'build', '--webpack'], dev,
+      { ...environment, NODE_OPTIONS: '--max-old-space-size=4096' }, path.join(output, 'capacity-build.log'));
+    const [code] = await once(fixtureBuild, 'exit');
+    assert.equal(code, 0, 'Production capacity fixture build failed');
+    const standalone = path.join(dev, '.next', 'standalone');
+    serverDir = [standalone, path.join(standalone, path.relative(process.cwd(), dev))]
+      .find(dir => existsSync(path.join(dir, 'server.js')));
+    assert.ok(serverDir, 'Capacity fixture standalone output missing');
+    for (const folder of ['.next/static', 'public']) {
+      cpSync(path.join(dev, folder), path.join(serverDir, folder), { recursive: true });
+    }
+    args = [path.join(serverDir, 'server.js')];
+  }
   const nextLog = path.join(output, 'dev-next.log');
-  next = launch(process.execPath, [path.join(project, 'node_modules', 'next', 'dist', 'bin', 'next'),
-    'dev', '--webpack', '-H', 'localhost', '-p', String(port)], dev, environment, nextLog);
+  next = launch(process.execPath, args, serverDir, environment, capacity ? path.join(output, 'capacity-next.log') : nextLog);
   await waitForHTTP(next, `${origin}/api/v1/health`);
-  queue = launch(queueExe, ['dev', '--no-discovery', '--no-poll', '--sdk-url', `${origin}/api/inngest`, '--host', '127.0.0.1',
-    '--port', String(queuePort), '--connect-gateway-port', String(gatewayPort), '--retry-interval', '1'], dev,
-  fixtureEnvironment(), path.join(output, 'inngest.log'));
-  await until('Inngest registration', () => {
-    assert.ok(queue.pid && queue.exitCode === null, 'Inngest process exited');
-    return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
-  });
   const request = requests(origin, nonce);
-  if (phaseSix && browserExe) {
-    runReport.emptyVault = await browserReplay({ executable: browserExe, output, origin, nonce, emptyVault: true });
+  if (capacity) {
+    runReport.capacity = { visual: [], visualFailures: [] };
+    async function visual(capacitySurfaces) {
+      if (!browserExe) return;
+      try {
+        runReport.capacity.visual.push(...await browserReplay({ executable: browserExe, output, origin, nonce, capacitySurfaces }));
+      } catch (error) {
+        runReport.capacity.visualFailures.push(error.message);
+        process.exitCode = 1;
+      }
+    }
+    await visual([
+      { name: 'first-use', route: '/', marker: 'Your life, organized and understood', expectedImages: ['/images/evolution/policy-reminder.webp'] },
+      { name: 'empty-vault', route: '/documents', marker: 'Add your first document', expectedImages: ['/images/evolution/archive-documents.webp'] },
+    ]);
+    await measureCapacity({ request, database, report: runReport.capacity });
+    await visual([
+      { name: 'populated-vault', route: '/documents', marker: 'Capacity policy', expectedImages: [] },
+    ]);
+  } else {
+    queue = launch(queueExe, ['dev', '--no-discovery', '--no-poll', '--sdk-url', `${origin}/api/inngest`, '--host', '127.0.0.1',
+      '--port', String(queuePort), '--connect-gateway-port', String(gatewayPort), '--retry-interval', '1'], dev,
+      fixtureEnvironment(), path.join(output, 'inngest.log'));
+    await until('Inngest registration', () => {
+      assert.ok(queue.pid && queue.exitCode === null, 'Inngest process exited');
+      return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
+    });
+    if (phaseSix && browserExe) {
+      runReport.emptyVault = await browserReplay({ executable: browserExe, output, origin, nonce, emptyVault: true });
+    }
+    const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
+    const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
+    const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
+    await replayPolicy({ require: context.require, request, database, report: runReport, browser });
+    if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
+    const retiredRoutes = phase === '--phase-two' || captureReplay;
+    if (retiredRoutes) await replayRetiredRoutes(request);
+    if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes };
+    if (captureReplay) runReport.phaseThree = await replayPhaseThree({
+      request, database, require: context.require, queueOrigin, dev, png,
+    });
+    if (retrievalReplay) runReport.phaseFour = await replayPhaseFour({ request, database });
+    if (integrityReplay) {
+      runReport.evidenceIntegrity = {};
+      const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
+      await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
+    }
+    if (phaseSix) {
+      runReport.phaseSix = {};
+      const integratedBrowser = browserExe && (integrated => browserReplay({ executable: browserExe, output, origin, nonce, integrated }));
+      await replayPhaseSix({ request, database, require: context.require, dev, anchor: runReport.fixture.anchorDate,
+        report: runReport.phaseSix, browser: integratedBrowser });
+    }
+    if (phaseSeven) runReport.phaseSeven = await replayReleaseBoundaries({ origin, request, prisma: database.prisma, require: context.require });
+    if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
   }
-  const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
-  const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
-  const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
-  await replayPolicy({ require: context.require, request, database, report: runReport, browser });
-  if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
-  const retiredRoutes = phase === '--phase-two' || captureReplay;
-  if (retiredRoutes) await replayRetiredRoutes(request);
-  if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes };
-  if (captureReplay) runReport.phaseThree = await replayPhaseThree({
-    request, database, require: context.require, queueOrigin, dev, png,
-  });
-  if (retrievalReplay) runReport.phaseFour = await replayPhaseFour({ request, database });
-  if (integrityReplay) {
-    runReport.evidenceIntegrity = {};
-    const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
-    await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
-  }
-  if (phaseSix) {
-    runReport.phaseSix = {};
-    const integratedBrowser = browserExe && (integrated => browserReplay({ executable: browserExe, output, origin, nonce, integrated }));
-    await replayPhaseSix({ request, database, require: context.require, dev, anchor: runReport.fixture.anchorDate,
-      report: runReport.phaseSix, browser: integratedBrowser });
-  }
-  if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {
   runReport.failure = error.message;
   console.error(error.stack);
@@ -167,5 +217,39 @@ try {
   // Next starts its router in a child process. Record each process peak without storing arguments.
   runReport.devProcesses = readdirSync(dev).filter(file => /^dev-metrics-\d+\.json$/.test(file))
     .map(file => JSON.parse(readFileSync(path.join(dev, file), 'utf8')));
-  writeFileSync(path.join(output, 'policy.json'), JSON.stringify(runReport, null, 2));
+  writeFileSync(path.join(output, capacity ? 'capacity.json' : 'policy.json'), JSON.stringify(runReport, null, 2));
+}
+
+async function replayReleaseBoundaries({ origin, request, prisma, require }) {
+  await request('/api/uploadthing', { actor: null, status: 410 });
+  await request('/api/uploadthing', { actor: null, body: {}, status: 410 });
+  const revoked = { id: 'phase-zero-viewer' };
+  await request('/api/v1/records/actions', { actor: 'viewer' });
+  await prisma.user.update({ where: revoked, data: { deletedAt: new Date() } });
+  try {
+    await request('/api/v1/records/actions', { actor: 'viewer', status: 403 });
+    await request('/api/v1/documents', { actor: 'viewer', status: 401 });
+  } finally {
+    await prisma.user.update({ where: revoked, data: { deletedAt: null } });
+  }
+
+  const Stripe = require('stripe');
+  const sdk = new Stripe(stripeFixture.STRIPE_SECRET_KEY);
+  const event = { id: 'evt_phase_seven_fixture', type: 'fixture.verified', data: { object: { id: 'fixture' } } };
+  const body = JSON.stringify(event);
+  const signature = sdk.webhooks.generateTestHeaderString({ payload: body, secret: stripeFixture.STRIPE_WEBHOOK_SECRET });
+  await request('/api/v1/webhooks/stripe', { actor: null, body: event, status: 400 });
+  const deliver = async () => {
+    const response = await fetch(origin + '/api/v1/webhooks/stripe', { method: 'POST', body,
+      headers: { 'Content-Type': 'application/json', 'Stripe-Signature': signature }, signal: AbortSignal.timeout(30000) });
+    assert.equal(response.status, 200, 'Synthetic signed webhook');
+    assert.deepEqual(await response.json(), { received: true });
+  };
+  const where = { stripeEventId: event.id };
+  await deliver();
+  const first = await prisma.billingEvent.findUniqueOrThrow({ where });
+  assert.ok(first.processed && first.processedAt);
+  await deliver();
+  assert.deepEqual(await prisma.billingEvent.findUniqueOrThrow({ where }), first);
+  return { retiredUpload: true, revokedAccount: true, signedWebhookAndReplay: true };
 }

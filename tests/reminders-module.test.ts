@@ -1,5 +1,6 @@
 import {
   computeNextRecurringDate,
+  UpdateReminderInputSchema,
 } from '@/lib/reminders/types';
 import {
   createReminder,
@@ -15,6 +16,10 @@ import {
 } from '@/lib/reminders/ai-suggestions';
 import { processDueReminders } from '@/lib/reminders/scheduler';
 import { prisma } from '@/lib/db';
+
+test('partial channel updates preserve the omitted delivery options', () => {
+  expect(UpdateReminderInputSchema.parse({ channels: { push: true } })).toEqual({ channels: { push: true } });
+});
 
 jest.mock('@/lib/db', () => ({
   prisma: {

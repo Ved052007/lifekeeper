@@ -58,7 +58,7 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization from database
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
       select: { organizationId: true }
     });
     
@@ -89,8 +89,26 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json();
-    const returnUrl = body.returnUrl || `${request.headers.get('origin')}/billing`;
+    const body = await request.json().catch(() => ({}));
+    const origin = request.headers.get('origin') || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+    let returnUrl = `${origin.replace(/\/$/, '')}/billing`;
+    if (typeof body?.returnUrl === 'string' && body.returnUrl.trim()) {
+      const candidate = body.returnUrl.trim();
+      if (candidate.startsWith('/') && !candidate.startsWith('//')) {
+        returnUrl = `${origin.replace(/\/$/, '')}${candidate}`;
+      } else {
+        try {
+          const parsedCandidate = new URL(candidate);
+          const allowedOrigin = new URL(origin).origin;
+          if (parsedCandidate.origin !== allowedOrigin) {
+            return createErrorResponse('Invalid returnUrl origin', 400, 'INVALID_RETURN_URL');
+          }
+          returnUrl = parsedCandidate.toString();
+        } catch {
+          return createErrorResponse('Invalid returnUrl', 400, 'INVALID_RETURN_URL');
+        }
+      }
+    }
 
     console.log('Creating portal session:', {
       customerId: organization.stripeCustomerId,

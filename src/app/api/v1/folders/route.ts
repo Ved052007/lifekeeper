@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/db'
+import { getCurrentUser } from '@/lib/auth'
 import { TenantContext } from '@/lib/db/tenant-context'
 
 /**
@@ -65,10 +66,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const user = await prisma.user.findUnique({
-      where: { clerkId: userId, deletedAt: null },
-      select: { organizationId: true, id: true }
-    })
+    const user = await getCurrentUser()
 
     if (!user) {
       return NextResponse.json(
@@ -81,18 +79,6 @@ export async function GET(request: NextRequest) {
     const parentId = searchParams.get('parentId')
     const includeDeleted = searchParams.get('includeDeleted') === 'true'
     const flat = searchParams.get('flat') === 'true'
-
-    // Only seed default system folders once per organization (avoids 3 sequential queries per request)
-    const existingSystemFolderCount = await prisma.folder.count({
-      where: {
-        organizationId: user.organizationId,
-        isSystemFolder: true,
-        deletedAt: null,
-      },
-    })
-    if (existingSystemFolderCount === 0) {
-      await ensureDefaultFolders(user.organizationId, user.id)
-    }
 
     // Build query filters
     const whereClause: any = {
@@ -109,8 +95,7 @@ export async function GET(request: NextRequest) {
       whereClause.deletedAt = null
     }
 
-    // Fetch folders with lean projection and DB-side counts
-    const folders = await prisma.folder.findMany({
+    const folderQuery = {
       where: whereClause,
       include: {
         createdBy: {
@@ -135,11 +120,37 @@ export async function GET(request: NextRequest) {
         },
       },
       orderBy: [
-        { isSystemFolder: 'desc' }, // System folders first
-        { level: 'asc' },
-        { name: 'asc' }
+        { isSystemFolder: 'desc' as const }, // System folders first
+        { level: 'asc' as const },
+        { name: 'asc' as const }
       ]
-    })
+    }
+
+    // Skip an extra count RTT when the full active tree is already being fetched
+    const canInferSystemFolders = parentId === null && !includeDeleted
+    let [hasSystemFolders, folders] = canInferSystemFolders
+      ? [false, await prisma.folder.findMany(folderQuery)]
+      : await Promise.all([
+          prisma.folder
+            .count({
+              where: {
+                organizationId: user.organizationId,
+                isSystemFolder: true,
+                deletedAt: null,
+              },
+            })
+            .then((count) => count > 0),
+          prisma.folder.findMany(folderQuery),
+        ])
+
+    if (canInferSystemFolders) {
+      hasSystemFolders = folders.some((folder) => folder.isSystemFolder && !folder.deletedAt)
+    }
+
+    if (!hasSystemFolders) {
+      await ensureDefaultFolders(user.organizationId, user.id)
+      folders = await prisma.folder.findMany(folderQuery)
+    }
 
     // Transform database folders to frontend format
     const transformedFolders = folders.map(folder => ({
@@ -274,11 +285,8 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Get user's organization
-    const user = await prisma.user.findUnique({
-      where: { clerkId: userId },
-      select: { organizationId: true, id: true }
-    })
+    // Get user's organization (auto-provisions newly authenticated Clerk accounts)
+    const user = await getCurrentUser()
 
     if (!user) {
       return NextResponse.json(
@@ -433,30 +441,30 @@ async function ensureDefaultFolders(organizationId: string, userId: string) {
     }
   ]
 
-  for (const folderData of defaultFolders) {
-    // Check if folder already exists
-    const existingFolder = await prisma.folder.findFirst({
-      where: {
-        organizationId,
-        name: folderData.name,
-        isSystemFolder: true,
-        deletedAt: null
-      }
-    })
+  const existingFolders = await prisma.folder.findMany({
+    where: {
+      organizationId,
+      name: { in: defaultFolders.map((folder) => folder.name) },
+      isSystemFolder: true,
+      deletedAt: null,
+    },
+    select: { name: true },
+  })
+  const existingNames = new Set(existingFolders.map((folder) => folder.name))
+  const missingFolders = defaultFolders.filter((folder) => !existingNames.has(folder.name))
+  if (missingFolders.length === 0) return
 
-    if (!existingFolder) {
-      await prisma.folder.create({
-        data: {
-          ...folderData,
-          organizationId,
-          createdById: userId,
-          parentId: null,
-          level: 0,
-          path: [],
-          isSystemFolder: true,
-          isPublic: false
-        }
-      })
-    }
-  }
+  await prisma.folder.createMany({
+    data: missingFolders.map((folderData) => ({
+      ...folderData,
+      organizationId,
+      createdById: userId,
+      parentId: null,
+      level: 0,
+      path: [],
+      isSystemFolder: true,
+      isPublic: false,
+    })),
+    skipDuplicates: true,
+  })
 }

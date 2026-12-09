@@ -18,7 +18,7 @@ const createPricingPlanSchema = z.object({
   currency: z.string().default('usd'),
   features: z.object({
     list: z.array(z.string()),
-    detailed: z.record(z.any()).optional()
+    detailed: z.record(z.string(), z.any()).optional()
   }),
   limits: z.object({
     seats: z.number().int().min(-1), // -1 for unlimited
@@ -27,20 +27,25 @@ const createPricingPlanSchema = z.object({
     matchScoreCalculations: z.number().int().min(-1),
     apiCallsPerMonth: z.number().int().min(-1).optional(),
     exportLimit: z.number().int().min(-1).optional(),
-    customFields: z.record(z.number()).optional()
+    customFields: z.record(z.string(), z.number()).optional()
   }),
   isActive: z.boolean().default(true),
   isPopular: z.boolean().default(false),
   displayOrder: z.number().int().min(0).default(0),
-  metadata: z.record(z.any()).optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
   // Stripe integration options
   createStripeProducts: z.boolean().default(false),
   stripeProductName: z.string().optional(),
-  stripeProductMetadata: z.record(z.string()).optional()
+  stripeProductMetadata: z.record(z.string(), z.string()).optional()
 })
 
 const updatePricingPlanSchema = createPricingPlanSchema.partial().extend({
   id: z.string(),
+  currency: createPricingPlanSchema.shape.currency.removeDefault().optional(),
+  isActive: createPricingPlanSchema.shape.isActive.removeDefault().optional(),
+  isPopular: createPricingPlanSchema.shape.isPopular.removeDefault().optional(),
+  displayOrder: createPricingPlanSchema.shape.displayOrder.removeDefault().optional(),
+  createStripeProducts: createPricingPlanSchema.shape.createStripeProducts.removeDefault().optional(),
   stripeMonthlyPriceId: z.string().optional(),
   stripeYearlyPriceId: z.string().optional()
 })
@@ -271,7 +276,7 @@ export async function POST(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({
         error: 'Validation error',
-        details: error.errors
+        details: error.issues
       }, { status: 400 })
     }
 
@@ -426,7 +431,7 @@ export async function PUT(request: NextRequest) {
     if (error instanceof z.ZodError) {
       return NextResponse.json({
         error: 'Validation error',
-        details: error.errors
+        details: error.issues
       }, { status: 400 })
     }
 

@@ -179,7 +179,7 @@ export async function POST(request: NextRequest) {
 
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Invalid request data', details: error.errors },
+        { error: 'Invalid request data', details: error.issues },
         { status: 400 }
       )
     }
@@ -205,94 +205,5 @@ export async function POST(request: NextRequest) {
       error: process.env.NODE_ENV === 'development' ? errorMessage : 'Search service temporarily unavailable',
       details: process.env.NODE_ENV === 'development' ? 'Vector search service unavailable. This might be due to Pinecone connectivity issues or OpenAI API rate limits. Consider enabling pgvector fallback.' : undefined
     }, { status: 200 }) // Return 200 so frontend doesn't treat it as a network error
-  }
-}
-
-/**
- * @swagger
- * /api/v1/search/similarity/requirements:
- *   post:
- *     summary: Find similar contract requirements
- *     description: Search for similar requirements in solicitations and contracts
- *     tags: [Search]
- *     security:
- *       - BearerAuth: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required:
- *               - requirement
- *             properties:
- *               requirement:
- *                 type: string
- *                 description: Requirement text to match
- *               topK:
- *                 type: number
- *                 description: Number of results (default 10)
- *     responses:
- *       200:
- *         description: Similar requirements found
- *       400:
- *         description: Bad request
- *       401:
- *         description: Unauthorized
- *       500:
- *         description: Internal server error
- */
-async function POST_REQUIREMENTS(request: NextRequest) {
-  try {
-    const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      )
-    }
-
-    const body = await request.json()
-    const { requirement, topK = 10 } = body
-
-    if (!requirement) {
-      return NextResponse.json(
-        { error: 'Requirement text required' },
-        { status: 400 }
-      )
-    }
-
-    // Get user's organization
-    const user = await prisma.user.findUnique({
-      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
-      select: { organizationId: true }
-    })
-
-    if (!user) {
-      return NextResponse.json(
-        { error: 'User not found' },
-        { status: 404 }
-      )
-    }
-
-    // Search for similar requirements
-    const results = await defaultVectorSearch.findSimilarRequirements(
-      requirement,
-      user.organizationId,
-      { topK }
-    )
-
-    return NextResponse.json({
-      success: true,
-      results,
-      totalResults: results.length
-    })
-
-  } catch (error) {
-    console.error('Requirements search error:', error)
-    return NextResponse.json(
-      { error: 'Internal server error' },
-      { status: 500 }
-    )
   }
 }

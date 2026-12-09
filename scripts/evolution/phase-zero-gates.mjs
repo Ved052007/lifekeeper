@@ -12,6 +12,8 @@ const npm = process.platform === 'win32'
 const node = process.execPath;
 const env = fixtureEnvironment({ ...clerkKeys, NODE_OPTIONS: '--max-old-space-size=4096' });
 if (process.env.PHASE0_FONT_FIXTURE) env.NEXT_FONT_GOOGLE_MOCKED_RESPONSES = path.resolve(process.env.PHASE0_FONT_FIXTURE);
+if (process.env.PHASE0_PRISMA_SCHEMA_ENGINE) env.PRISMA_SCHEMA_ENGINE_BINARY = path.resolve(process.env.PHASE0_PRISMA_SCHEMA_ENGINE);
+if (process.env.PHASE0_PRISMA_QUERY_ENGINE) env.PRISMA_QUERY_ENGINE_LIBRARY = path.resolve(process.env.PHASE0_PRISMA_QUERY_ENGINE);
 const gates = {
   prepare: [
     ['prisma', [...npm, 'run', 'db:generate']],

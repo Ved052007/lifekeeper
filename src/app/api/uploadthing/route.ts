@@ -1,5 +1,8 @@
-import { createRouteHandler } from 'uploadthing/next';
+function retiredUpload() {
+  return Response.json({ error: 'This upload endpoint has been retired. Upload documents from the Documents workspace.' }, {
+    status: 410,
+    headers: { 'Cache-Control': 'private, no-store' },
+  });
+}
 
-import { ourFileRouter } from '@/components/uploadthing';
-
-export const { GET, POST } = createRouteHandler({ router: ourFileRouter });
+export { retiredUpload as GET, retiredUpload as POST };

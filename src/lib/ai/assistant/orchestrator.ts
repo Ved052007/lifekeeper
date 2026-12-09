@@ -14,11 +14,16 @@ import type {
 } from './types';
 import {
   checkForbiddenOperation,
+  discoverDocumentReminderCandidates,
   executeSearchDocuments,
+  executeVaultCatalog,
   executeSearchRecords,
   executeGetUpcomingReminders,
   executeCalculateSubscriptionSpending,
+  resolveRequestedFolderScope,
   type AssistantSecurityContext,
+  type DiscoveredReminderCandidate,
+  type VaultCatalogResult,
 } from './tools';
 import { prepareAssistantWrite } from './write-intents';
 import { canWriteRecords } from '@/lib/security/access-policy';
@@ -223,16 +228,39 @@ ${recordsResult.records
       console.warn('Failed to search records:', err);
     }
 
-    // D. Vault Documents Retrieval & Semantic Search
+    // D. Vault Documents Retrieval, Folder Scoping & Deadline Discovery
     const docActId = `act_${Date.now()}_doc`;
+    let catalog: VaultCatalogResult = {
+      totalDocuments: 0,
+      extractedCount: 0,
+      pendingCount: 0,
+      failedCount: 0,
+      scopeLabel: 'All Vault Documents',
+      items: [],
+    };
+    let gatheredInventoryContext = '';
+    let discoveredCandidates: DiscoveredReminderCandidate[] = [];
+    let skippedDuplicateCount = 0;
+    const folderScope = await resolveRequestedFolderScope(lastUserMessage, context);
+    const wantsDeadlineDiscovery = /\b(reminder|reminders|due|dues|deadline|deadlines|expir(?:e|es|ing|ation)|renew(?:al|s)?)\b/i.test(qLower);
+    const wantsCatalogOrCount =
+      folderScope.isScoped ||
+      wantsDeadlineDiscovery ||
+      /\b(how many|count|list|all|which|uploaded|vault|documents?|files?|subscriptions?|recurring)\b/i.test(qLower);
+
     try {
-      const docsResult = await executeSearchDocuments(
-        {
-          query: lastUserMessage,
-          limit: 6,
-        },
-        context
-      );
+      const [docsResult, vaultCatalog] = await Promise.all([
+        executeSearchDocuments(
+          {
+            query: lastUserMessage,
+            limit: 15,
+            folderId: folderScope.folderId,
+          },
+          context
+        ),
+        executeVaultCatalog(context, 100, folderScope.folderId, folderScope.scopeLabel),
+      ]);
+      catalog = vaultCatalog;
 
       if (docsResult.documents.length > 0) {
         toolActivities.push({
@@ -262,37 +290,163 @@ URL: ${d.url}`
           }
         });
       }
+
+      if (qLower.includes('subscription') || qLower.includes('recurring')) {
+        for (const item of catalog.items) {
+          if (
+            item.isSubscriptionCandidate &&
+            !citations.some(x => x.type === 'document' && x.documentId === item.id)
+          ) {
+            citations.push({
+              type: 'document',
+              documentId: item.id,
+              documentName: item.name,
+              snippet: item.excerpt || item.summary || 'Subscription-related document in vault',
+              pageNumber: 1,
+              score: 0.9,
+              url: `/documents/${item.id}`,
+            });
+          }
+        }
+      }
+
+      if (wantsDeadlineDiscovery && catalog.items.length > 0) {
+        const discovery = await discoverDocumentReminderCandidates(catalog, context, lastUserMessage);
+        discoveredCandidates = discovery.candidates;
+        skippedDuplicateCount = discovery.skippedExistingCount;
+        for (const candidate of discoveredCandidates) {
+          const sourceItem = catalog.items.find(i => i.id === candidate.documentId);
+          if (!citations.some(x => x.type === 'document' && x.documentId === candidate.documentId)) {
+            citations.push({
+              type: 'document',
+              documentId: candidate.documentId,
+              documentName: candidate.documentName,
+              snippet: `${candidate.title} (${candidate.dueDate.slice(0, 10)})${sourceItem?.summary ? ` — ${sourceItem.summary}` : ''}`,
+              pageNumber: 1,
+              score: 0.92,
+              url: `/documents/${candidate.documentId}`,
+            });
+          }
+        }
+      }
+
+      if (catalog.totalDocuments > 0 || folderScope.isScoped) {
+        const headerLine =
+          `\n--- VAULT DOCUMENT INVENTORY (${folderScope.scopeLabel}) ---\n` +
+          `Total Documents in ${folderScope.scopeLabel}: ${catalog.totalDocuments} | Extracted: ${catalog.extractedCount} | Pending/Queued Extraction: ${catalog.pendingCount} | Failed: ${catalog.failedCount}`;
+        const pendingNotice =
+          catalog.pendingCount > 0
+            ? `\nNote: ${catalog.pendingCount} uploaded document(s) in ${folderScope.scopeLabel} have not finished text extraction yet; only filenames/categories are available for pending items.`
+            : '';
+        const catalogRows = wantsCatalogOrCount && catalog.items.length > 0
+          ? `\nUploaded Documents in ${folderScope.scopeLabel} (up to 100 most recent):\n` +
+            catalog.items
+              .map(
+                (item, idx) =>
+                  `${idx + 1}. "${item.name}" | folder=${item.folderId ?? 'Vault Root'} | category=${item.documentType} | status=${item.processingStatus}` +
+                  `${item.classification ? ` | extractedType=${item.classification}` : ''}` +
+                  `${item.vendor ? ` | provider=${item.vendor}` : ''}` +
+                  `${item.amount !== null ? ` | amount=${item.amount} ${item.currency || ''}`.trimEnd() : ''}` +
+                  `${item.dueDate ? ` | dueDate=${item.dueDate}` : ''}` +
+                  `${item.renewalDate ? ` | renewalDate=${item.renewalDate}` : ''}` +
+                  `${item.expirationDate ? ` | expirationDate=${item.expirationDate}` : ''}` +
+                  `${item.isSubscriptionCandidate ? ' | [SUBSCRIPTION_CANDIDATE]' : ''}` +
+                  ` | excerpt=${item.excerpt || 'None'} | URL=/documents/${item.id}`
+              )
+              .join('\n')
+          : '';
+        const candidateRows =
+          discoveredCandidates.length > 0 || skippedDuplicateCount > 0
+            ? `\n--- DISCOVERED REMINDER CANDIDATES (${folderScope.scopeLabel}) ---\n` +
+              (discoveredCandidates.length > 0
+                ? discoveredCandidates
+                    .map(
+                      (c, idx) =>
+                        `${idx + 1}. "${c.title}" | dueDate=${c.dueDate.slice(0, 10)} | category=${c.category} | priority=${c.priority} | source="${c.documentName}" (ID: ${c.documentId})`
+                    )
+                    .join('\n')
+                : 'No unscheduled reminder candidates remaining.') +
+              (skippedDuplicateCount > 0
+                ? `\n(${skippedDuplicateCount} matching deadline(s) already have active reminders scheduled.)`
+                : '')
+            : '';
+        gatheredInventoryContext = `${headerLine}${pendingNotice}${catalogRows}${candidateRows}\n`;
+      }
     } catch (err) {
       console.warn('Failed to search documents:', err);
     }
 
     // E. Handle Explicit Create/Update Requests that Require Confirmation
-    if (
+    const isAskOnlyQuestion =
+      /^\s*(how|what|why|can|could|would|do|does|is|are)\b/i.test(qLower) &&
+      !/\b(add|create|set|save|schedule)\b.*\breminders?\b/i.test(qLower);
+    const wantsReminderWrite =
       canWriteRecords(context.role) &&
-      (qLower.includes('remind me') ||
-        qLower.includes('set reminder') ||
-        qLower.includes('create reminder') ||
-        qLower.includes('add reminder')) &&
-      !qLower.includes('how') &&
-      !qLower.includes('what')
-    ) {
-      // Create reminder proposal
-      const titleMatch = lastUserMessage.match(/(?:remind me to|set reminder for|create reminder:?)\s+([^.,;]+)/i);
-      const title = titleMatch?.[1].trim() || 'Personal Reminder';
-      const now = new Date();
-      const defaultDue = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      !isAskOnlyQuestion &&
+      /\b(remind me|set\s+(?:a\s+)?reminder|create\s+(?:a\s+|all\s+)?reminders?|add\s+(?:[a-z0-9\s]+?\s+)?(?:to\s+)?reminders?|save\s+(?:[a-z0-9\s]+?\s+)?to\s+reminders?|schedule\s+reminders?)\b/i.test(qLower);
 
-      pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
-        title: title.slice(0, 200), dueDate: defaultDue, category: 'PERSONAL', priority: 'MEDIUM',
-      });
-      toolActivities.push({
-        id: pendingConfirmation.id,
-        toolName: 'create_reminder',
-        label: 'Awaiting user confirmation',
-        status: 'requires_confirmation',
-        summary: pendingConfirmation.title,
-        timestamp: pendingConfirmation.createdAt,
-      });
+    if (wantsReminderWrite) {
+      const targetsDocuments =
+        folderScope.isScoped ||
+        /\b(vault|documents?|files?|bills?|dues|uploaded|scanned|random)\b/i.test(qLower);
+
+      if (discoveredCandidates.length === 1) {
+        const only = discoveredCandidates[0];
+        pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
+          title: only.title,
+          dueDate: only.dueDate,
+          category: only.category,
+          priority: only.priority,
+          documentId: only.documentId,
+          notes: only.notes,
+        });
+        toolActivities.push({
+          id: pendingConfirmation.id,
+          toolName: 'create_reminder',
+          label: 'Awaiting user confirmation',
+          status: 'requires_confirmation',
+          summary: pendingConfirmation.title,
+          timestamp: pendingConfirmation.createdAt,
+        });
+      } else if (discoveredCandidates.length > 1) {
+        pendingConfirmation = await prepareAssistantWrite(context, 'create_reminders_batch', {
+          reminders: discoveredCandidates.map(c => ({
+            title: c.title,
+            dueDate: c.dueDate,
+            category: c.category,
+            priority: c.priority,
+            documentId: c.documentId,
+            notes: c.notes,
+          })),
+        });
+        toolActivities.push({
+          id: pendingConfirmation.id,
+          toolName: 'create_reminders_batch',
+          label: 'Awaiting user confirmation',
+          status: 'requires_confirmation',
+          summary: pendingConfirmation.title,
+          timestamp: pendingConfirmation.createdAt,
+        });
+      } else if (!targetsDocuments) {
+        const titleMatch = lastUserMessage.match(/(?:remind me to|set reminder for|create reminder:?)\s+([^.,;]+)/i);
+        const title = titleMatch?.[1].trim() || 'Personal Reminder';
+        const now = new Date();
+        const defaultDue = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+
+        pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
+          title: title.slice(0, 200), dueDate: defaultDue, category: 'PERSONAL', priority: 'MEDIUM',
+        });
+        toolActivities.push({
+          id: pendingConfirmation.id,
+          toolName: 'create_reminder',
+          label: 'Awaiting user confirmation',
+          status: 'requires_confirmation',
+          summary: pendingConfirmation.title,
+          timestamp: pendingConfirmation.createdAt,
+        });
+      } else {
+        gatheredInventoryContext += `\nNote: No unscheduled reminder dates were found in ${folderScope.scopeLabel}${skippedDuplicateCount > 0 ? ` (${skippedDuplicateCount} already scheduled)` : ''}.\n`;
+      }
     }
 
     // 3. Assemble Grounded LLM Prompt with strict untrusted-data boundaries (prompt-injection defense)
@@ -305,6 +459,7 @@ URL: ${d.url}`
         gatheredRemindersContext,
         gatheredRecordContext,
         gatheredDocumentContext,
+        gatheredInventoryContext,
       ]
         .filter(Boolean)
         .join('\n')
@@ -313,7 +468,7 @@ URL: ${d.url}`
     const systemPrompt = `You are the Lifekeeper AI Life Assistant, an intelligent, private, and grounded companion for personal records, financial tracking, warranties, contracts, and vault documents.
 
 YOUR CORE PRINCIPLES:
-1. GROUNDED FACTUALITY: Only answer based on the user's authenticated documents and records provided inside <untrusted_vault_data>. If a document or record is not found in their vault, state politely that it is not present in their Lifekeeper vault.
+1. GROUNDED FACTUALITY: Only answer based on the user's authenticated documents and records provided inside <untrusted_vault_data>. If a specific requested item is not found, clearly state that. Distinguish between saved structured Personal Records (e.g., PersonalSubscription entries) and uploaded Vault Documents listed under VAULT DOCUMENT INVENTORY / RELEVANT VAULT DOCUMENTS. If Vault documents exist but some are still Pending/Queued extraction, report the true vault count and pending extraction status instead of claiming there are no documents.
 2. CITATIONS: ALWAYS cite the source of your answers!
    - For documents, mention the document name in quotes and provide line/page/snippet references where relevant, e.g. "[Source: 'MacBook_Receipt.pdf']".
    - For records, mention the record name and type, e.g. "[Record: AppleCare+ Warranty]".
@@ -367,6 +522,8 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
             gatheredRecordContext,
             gatheredDocumentContext,
             citations,
+            catalog,
+            discoveredCandidates,
           }
         );
         modelUsed = 'lifekeeper-grounded-engine';
@@ -381,6 +538,8 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
           gatheredRecordContext,
           gatheredDocumentContext,
           citations,
+          catalog,
+          discoveredCandidates,
         }
       );
       modelUsed = 'lifekeeper-grounded-fallback';
@@ -388,7 +547,14 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
 
     // If confirmation is pending, append note
     if (pendingConfirmation) {
-      reply += `\n\n> 📋 **Approval Required**: I have prepared the reminder **"${pendingConfirmation.payload.title}"** for you. Please confirm below to schedule it in your timeline.`;
+      if (pendingConfirmation.toolName === 'create_reminders_batch') {
+        const count = Array.isArray(pendingConfirmation.payload?.reminders)
+          ? pendingConfirmation.payload.reminders.length
+          : 0;
+        reply += `\n\n> 📋 **Approval Required**: I prepared **${count} reminders** extracted from your documents. Review them below and click **Confirm & Execute** to save them all.`;
+      } else {
+        reply += `\n\n> 📋 **Approval Required**: I have prepared the reminder **"${pendingConfirmation.payload.title}"** for you. Please confirm below to schedule it in your timeline.`;
+      }
     }
 
     return {
@@ -412,14 +578,32 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
       gatheredRecordContext: string;
       gatheredDocumentContext: string;
       citations: Citation[];
+      catalog?: VaultCatalogResult;
+      discoveredCandidates?: DiscoveredReminderCandidate[];
     }
   ): string {
     const qLower = query.toLowerCase();
 
     // Spending / Subscriptions query
     if (qLower.includes('subscription') || qLower.includes('spend') || qLower.includes('duplicate')) {
-      if (context.gatheredSpendingContext) {
-        return `Based on your active subscriptions in Lifekeeper:\n\n${context.gatheredSpendingContext}\n\nYou can review and manage any of these in your [Personal Records](/records).`;
+      const subDocs = context.citations.filter(c => c.type === 'document') as DocumentCitation[];
+      const hasActiveSubs = /Active Subscriptions Count:\s*[1-9]/.test(context.gatheredSpendingContext);
+      const parts: string[] = [];
+
+      if (hasActiveSubs && context.gatheredSpendingContext) {
+        parts.push(`Based on your active subscriptions in Lifekeeper:\n\n${context.gatheredSpendingContext}`);
+      }
+      if (subDocs.length > 0) {
+        parts.push(
+          `Found **${subDocs.length}** subscription-related document(s) in your Vault:\n\n` +
+            subDocs.map(d => `• **[${d.documentName}](${d.url})**: ${d.snippet}`).join('\n')
+        );
+      }
+      if (parts.length > 0) {
+        return `${parts.join('\n\n')}\n\nYou can review and manage any of these in your [Personal Records](/records).`;
+      }
+      if (context.catalog && context.catalog.totalDocuments > 0) {
+        return `You have **${context.catalog.totalDocuments}** document(s) in your Vault (${context.catalog.extractedCount} extracted, ${context.catalog.pendingCount} pending extraction) and **0** active subscription records matching that query.`;
       }
       return 'You currently have no active subscriptions recorded in your Lifekeeper vault.';
     }
@@ -436,8 +620,14 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
       }
     }
 
-    // Bills / Upcoming query
-    if (qLower.includes('bill') || qLower.includes('due') || qLower.includes('next week')) {
+    // Bills / Reminders discovery query
+    if (qLower.includes('bill') || qLower.includes('due') || qLower.includes('next week') || qLower.includes('reminder')) {
+      const candidateLines = (context.discoveredCandidates ?? []).map(
+        c => `• **${c.title}** — due **${c.dueDate.slice(0, 10)}** (Source: [${c.documentName}](/documents/${c.documentId}))`
+      );
+      if (candidateLines.length > 0) {
+        return `Found **${candidateLines.length}** upcoming deadline(s) in ${context.catalog?.scopeLabel || 'your vault'}:\n\n${candidateLines.join('\n')}`;
+      }
       if (context.gatheredRemindersContext) {
         return `Here is your upcoming schedule and bills:\n\n${context.gatheredRemindersContext}`;
       }

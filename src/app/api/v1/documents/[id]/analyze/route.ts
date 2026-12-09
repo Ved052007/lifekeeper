@@ -11,7 +11,7 @@ import { jsonObject, processingSnapshot, processingTransition, updateProcessingS
 const schema = z.object({ options: z.object({
   includeSecurityAnalysis: z.boolean().default(true), includeEntityExtraction: z.boolean().default(true),
   includeQualityScoring: z.boolean().default(true), priority: z.enum(['low', 'normal', 'high']).default('normal'),
-}).default({}) }).default({});
+}).prefault({}) }).prefault({});
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const documentId = (await params).id;

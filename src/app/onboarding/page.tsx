@@ -73,6 +73,7 @@ export default function OnboardingPage() {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   const completeOnboarding = () => {
     if (typeof window !== 'undefined') {
@@ -87,6 +88,8 @@ export default function OnboardingPage() {
 
     setUploadedFile(file);
     setIsUploading(true);
+    setUploadSuccess(false);
+    setUploadError(null);
 
     try {
       const formData = new FormData();
@@ -98,9 +101,13 @@ export default function OnboardingPage() {
 
       if (res.ok) {
         setUploadSuccess(true);
+      } else {
+        const errBody = await res.json().catch(() => ({}));
+        setUploadError(errBody.error || `Upload failed (${res.status}). You can continue setup and upload from the Vault later.`);
       }
     } catch (err) {
       console.warn('Onboarding upload notice:', err);
+      setUploadError('Unable to upload right now. You can continue setup and upload from the Vault later.');
     } finally {
       setIsUploading(false);
     }
@@ -247,6 +254,11 @@ export default function OnboardingPage() {
                     <div className="mt-3 flex items-center justify-center gap-1.5 text-xs text-forest font-medium">
                       <Check className="size-4" />
                       <span>Document securely deposited!</span>
+                    </div>
+                  )}
+                  {uploadError && (
+                    <div className="mt-3 text-xs text-destructive font-medium">
+                      {uploadError}
                     </div>
                   )}
                 </div>

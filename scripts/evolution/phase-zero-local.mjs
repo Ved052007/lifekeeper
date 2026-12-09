@@ -46,7 +46,8 @@ export function launch(executable, args, cwd, env, log) {
 export function stop(child) {
   if (!child?.pid || child.exitCode !== null) return;
   if (process.platform === 'win32') {
-    spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    const result = spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+    if (result.status !== 0) child.kill();
   } else {
     child.kill();
   }

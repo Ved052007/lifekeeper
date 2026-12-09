@@ -452,7 +452,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json(
         {
           error: 'Invalid request parameters',
-          details: error.errors
+          details: error.issues
         },
         { status: 400 }
       );
@@ -583,7 +583,7 @@ const metricsSchema = z.object({
     error: z.string().optional(),
     responseQuality: z.number().min(0).max(1).optional(),
     userId: z.string().optional(),
-    metadata: z.record(z.any()).optional(),
+    metadata: z.record(z.string(), z.any()).optional(),
   })).min(1, 'At least one metric is required'),
 });
 
@@ -709,7 +709,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error: 'Invalid request data',
-          details: error.errors
+          details: error.issues
         },
         { status: 400 }
       );

@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization from database
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
       select: { organizationId: true }
     });
     

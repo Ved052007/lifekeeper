@@ -90,6 +90,10 @@ export function RecentDocuments({
         return "Warranty"
       case "EMPLOYMENT_CAREER":
         return "Employment"
+      case "MISCELLANEOUS":
+        return "Miscellaneous"
+      case "OTHER":
+        return "Other"
       default:
         return "Document"
     }

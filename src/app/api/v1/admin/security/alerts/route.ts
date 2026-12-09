@@ -205,7 +205,7 @@ export async function GET(request: NextRequest) {
         {
           success: false,
           error: 'Invalid query parameters',
-          details: error.errors
+          details: error.issues
         },
         { status: 400 }
       );
@@ -322,7 +322,7 @@ export async function PATCH(request: NextRequest) {
         {
           success: false,
           error: 'Invalid request data',
-          details: error.errors
+          details: error.issues
         },
         { status: 400 }
       );

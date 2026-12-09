@@ -43,22 +43,11 @@ import { VaultEditModal } from './vault-edit-modal'
 import { MoveDocumentDialog } from './vault-folder-dialogs'
 import { FolderOption } from './vault-upload-dialog'
 import { VaultDocumentReview } from './vault-document-review'
+import { getCategoryMeta } from '@/lib/documents/categories'
 
 interface VaultDocumentDetailProps {
   documentId: string
   initialDocument?: any
-}
-
-const CATEGORY_COLORS: Record<string, { label: string; badge: string; icon: string }> = {
-  INSURANCE: { label: 'Insurance', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200', icon: 'shield' },
-  HEALTH_MEDICAL: { label: 'Health & Medical', badge: 'bg-teal-50 text-teal-800 border-teal-200', icon: 'heart' },
-  LEGAL_ESTATE: { label: 'Legal & Estate', badge: 'bg-amber-50 text-amber-800 border-amber-200', icon: 'scale' },
-  TAXES_FINANCE: { label: 'Taxes & Finance', badge: 'bg-blue-50 text-blue-800 border-blue-200', icon: 'dollar' },
-  FAMILY_IDENTITY: { label: 'Family & Identity', badge: 'bg-purple-50 text-purple-800 border-purple-200', icon: 'users' },
-  PROPERTY_VEHICLE: { label: 'Property & Vehicle', badge: 'bg-stone-100 text-stone-800 border-stone-200', icon: 'home' },
-  RECEIPTS_WARRANTIES: { label: 'Warranties & Receipts', badge: 'bg-orange-50 text-orange-800 border-orange-200', icon: 'receipt' },
-  EMPLOYMENT_CAREER: { label: 'Employment', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200', icon: 'briefcase' },
-  OTHER: { label: 'General', badge: 'bg-warm-light text-warm-ink border-warm-border', icon: 'file' },
 }
 
 export function VaultDocumentDetail({ documentId, initialDocument = null }: VaultDocumentDetailProps) {
@@ -67,6 +56,20 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
   const [folders, setFolders] = useState<FolderOption[]>([])
   const [isLoading, setIsLoading] = useState(!initialDocument)
   const [error, setError] = useState<string | null>(null)
+  const [prevRouteKey, setPrevRouteKey] = useState(`${documentId}:${initialDocument?.id ?? ''}`)
+  const hasLoadedDocRef = React.useRef(Boolean(initialDocument))
+
+  const routeKey = `${documentId}:${initialDocument?.id ?? ''}`
+  if (routeKey !== prevRouteKey) {
+    setPrevRouteKey(routeKey)
+    setDocument(initialDocument)
+    setError(null)
+    setIsLoading(!initialDocument)
+  }
+
+  useEffect(() => {
+    hasLoadedDocRef.current = Boolean(document)
+  }, [document])
 
   // Interactive inline tag adding & viewer controls
   const [newTagInput, setNewTagInput] = useState('')
@@ -83,7 +86,9 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
 
   const loadDocument = useCallback(async () => {
     if (!documentId || documentId === 'undefined') return
-    setIsLoading(true)
+    if (!hasLoadedDocRef.current) {
+      setIsLoading(true)
+    }
     setError(null)
 
     try {
@@ -97,10 +102,14 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
       }
 
       const data = await res.json()
-      setDocument(data.document || data)
+      const loaded = data.document || data
+      hasLoadedDocRef.current = Boolean(loaded)
+      setDocument(loaded)
     } catch (err: any) {
       console.error('Error loading document:', err)
-      setError(err.message || 'Unable to load document details')
+      if (!hasLoadedDocRef.current) {
+        setError(err.message || 'Unable to load document details')
+      }
     } finally {
       setIsLoading(false)
     }
@@ -108,8 +117,9 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
 
   useEffect(() => {
     let active = true
+    const hasMatchingInitial = Boolean(initialDocument && initialDocument.id === documentId)
 
-    if (documentId && documentId !== 'undefined') {
+    if (!hasMatchingInitial && documentId && documentId !== 'undefined') {
       fetch(`/api/v1/documents/${documentId}`)
         .then(async (res) => {
           if (!active) return
@@ -121,13 +131,17 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
           }
           const data = await res.json()
           if (!active) return
+          const loaded = data.document || data
+          hasLoadedDocRef.current = Boolean(loaded)
           setError(null)
-          setDocument(data.document || data)
+          setDocument(loaded)
         })
         .catch((err: any) => {
           if (!active) return
           console.error('Error loading document:', err)
-          setError(err.message || 'Unable to load document details')
+          if (!hasLoadedDocRef.current) {
+            setError(err.message || 'Unable to load document details')
+          }
         })
         .finally(() => {
           if (active) setIsLoading(false)
@@ -148,7 +162,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
     return () => {
       active = false
     }
-  }, [documentId])
+  }, [documentId, initialDocument])
 
   // Add tag inline
   const handleAddInlineTag = async () => {
@@ -270,7 +284,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
     )
   }
 
-  const category = CATEGORY_COLORS[document.documentType] || CATEGORY_COLORS.OTHER
+  const category = getCategoryMeta(document.documentType, document.tags)
   const isArchived = document.workflowStatus === 'ARCHIVED' || !!document.deletedAt
   const downloadUrl = `/api/v1/documents/${document.id}/download`
   const isPdf = document.mimeType?.includes('pdf') || document.name?.toLowerCase().endsWith('.pdf')

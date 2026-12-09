@@ -119,7 +119,7 @@ export function ContractTypeBadge({
 
   return (
     <Badge
-      size={size}
+      size={size === 'default' ? 'md' : size}
       className={cn(
         "font-medium",
         config.color,
@@ -272,7 +272,7 @@ export function NAICSBadge({
 }: NAICSBadgeProps) {
   return (
     <Badge
-      size={size}
+      size={size === 'default' ? 'md' : size}
       className={cn(
         "font-mono",
         primary 

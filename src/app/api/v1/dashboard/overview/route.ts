@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/db'
 import { processingSnapshot } from '@/lib/documents/processing-state'
+import { resolveUiCategory } from '@/lib/documents/categories'
 import { readUpcomingReminders, readVaultTotals, storageMetrics, upcomingActivity } from '@/lib/dashboard/navigation'
 
 function safeIsoDate(val: unknown): string {
@@ -93,6 +94,7 @@ export async function GET() {
           size: true,
           mimeType: true,
           documentType: true,
+          tags: true,
           createdAt: true,
           workflowStatus: true,
           processing: true,
@@ -251,7 +253,7 @@ export async function GET() {
               name: doc.name,
               size: doc.size,
               mimeType: doc.mimeType,
-              category: doc.documentType,
+              category: resolveUiCategory(doc.documentType, doc.tags),
               createdAt: safeIsoDate(doc.createdAt),
               status,
             }

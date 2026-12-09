@@ -18,12 +18,15 @@ export class AssistantIntentError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-const operation = z.enum(['create_reminder', 'update_record']);
+const operation = z.enum(['create_reminder', 'create_reminders_batch', 'update_record']);
 const recordId = z.string().trim().min(1).max(128);
 const confirmationId = z.string().uuid();
 const reminderArguments = CreateImportantDateSchema.pick({ title: true, category: true, priority: true,
   documentId: true, subscriptionId: true, billId: true, warrantyId: true, assetId: true }).extend({
   dueDate: z.string().datetime({ offset: true }), notes: z.string().trim().min(1).max(2000).optional(),
+}).strict();
+const remindersBatchArguments = z.object({
+  reminders: z.array(reminderArguments).min(1).max(25),
 }).strict();
 const reminderUpdates = UpdateImportantDateSchema.omit({ reminderChannels: true, documentId: true, assetId: true,
   subscriptionId: true, billId: true, warrantyId: true }).strict();
@@ -39,11 +42,11 @@ const recordArguments = z.discriminatedUnion('recordType', [
 const targetKind = z.enum(['document', 'subscription', 'bill', 'warranty', 'asset', 'reminder', 'important_date']);
 const revisionsSchema = z.array(z.object({ kind: targetKind, id: recordId, updatedAt: z.string().datetime() }));
 type Target = { kind: z.infer<typeof targetKind>; id: string };
-type WriteResult = { status: 'COMPLETED'; citation: RecordCitation; message: string };
+type WriteResult = { status: 'COMPLETED'; citation: RecordCitation; citations?: RecordCitation[]; message: string };
 
 export const assistantIntentRequest = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('prepare_tool'), toolName: operation, payload: z.record(z.unknown()) }).strict(),
-  z.object({ action: z.literal('confirm_tool'), confirmationId, toolName: operation, payload: z.record(z.unknown()),
+  z.object({ action: z.literal('prepare_tool'), toolName: operation, payload: z.record(z.string(), z.unknown()) }).strict(),
+  z.object({ action: z.literal('confirm_tool'), confirmationId, toolName: operation, payload: z.record(z.string(), z.unknown()),
     conversationId: z.string().max(128).nullable().optional() }).strict(),
   z.object({ action: z.literal('cancel_tool'), confirmationId }).strict(),
 ]);
@@ -75,18 +78,43 @@ function jsonObject(value: object): Prisma.InputJsonObject {
   return JSON.parse(JSON.stringify(value));
 }
 
+function collectReminderTargets(data: z.infer<typeof reminderArguments>): Target[] {
+  const { documentId, subscriptionId, billId, warrantyId, assetId } = data;
+  const links = { document: documentId, subscription: subscriptionId, bill: billId, warranty: warrantyId, asset: assetId };
+  return targetKind.options.flatMap(kind => {
+    const id = links[kind as keyof typeof links];
+    return id ? [{ kind, id }] : [];
+  });
+}
+
 function prepareArguments(toolName: ToolName, input: unknown) {
   if (toolName === 'create_reminder') {
     const reminder = reminderArguments.safeParse(input);
     if (!reminder.success) throw new AssistantIntentError(400, 'Invalid reminder details.');
-    const { documentId, subscriptionId, billId, warrantyId, assetId } = reminder.data;
-    const links = { document: documentId, subscription: subscriptionId, bill: billId, warranty: warrantyId, asset: assetId };
-    const targets: Target[] = targetKind.options.flatMap(kind => {
-      const id = links[kind as keyof typeof links];
-      return id ? [{ kind, id }] : [];
-    });
-    return { payload: jsonObject(reminder.data), targets, title: `Create Reminder: "${reminder.data.title}"`,
+    return { payload: jsonObject(reminder.data), targets: collectReminderTargets(reminder.data),
+      title: `Create Reminder: "${reminder.data.title}"`,
       description: `Due ${reminder.data.dueDate.slice(0, 10)} · ${reminder.data.category} · ${reminder.data.priority}` };
+  }
+  if (toolName === 'create_reminders_batch') {
+    const batch = remindersBatchArguments.safeParse(input);
+    if (!batch.success) throw new AssistantIntentError(400, 'Invalid batch reminder details.');
+    const uniqueTargets = new Map<string, Target>();
+    for (const item of batch.data.reminders) {
+      for (const target of collectReminderTargets(item)) {
+        uniqueTargets.set(`${target.kind}:${target.id}`, target);
+      }
+    }
+    const preview = batch.data.reminders
+      .slice(0, 3)
+      .map(r => `${r.title} (${r.dueDate.slice(0, 10)})`)
+      .join(', ');
+    const remaining = batch.data.reminders.length - 3;
+    return {
+      payload: jsonObject(batch.data),
+      targets: Array.from(uniqueTargets.values()),
+      title: `Create ${batch.data.reminders.length} Reminders`,
+      description: remaining > 0 ? `${preview}, and ${remaining} more` : preview,
+    };
   }
   const record = recordArguments.safeParse(input);
   if (!record.success || !Object.keys(record.data.updates).length ||
@@ -128,9 +156,33 @@ async function executeApproved(db: Db, actor: Actor, toolName: ToolName, payload
     const { notes, ...args } = reminderArguments.parse(payload);
     const row = await createImportantDate(org, actor.userId, CreateImportantDateSchema.parse({ ...args, description: notes }), db);
     const summary = `Scheduled for ${row.dueDate.toISOString().slice(0, 10)}`;
-    return { status: 'COMPLETED', citation: { type: 'record', recordType: 'reminder', recordId: row.id,
-      title: row.title, subtitle: summary, url: `/reminders?id=${encodeURIComponent(row.id)}` },
-    message: `Reminder "${row.title}" created. ${summary}.` };
+    const citation: RecordCitation = { type: 'record', recordType: 'reminder', recordId: row.id,
+      title: row.title, subtitle: summary, url: `/reminders?id=${encodeURIComponent(row.id)}` };
+    return { status: 'COMPLETED', citation, citations: [citation],
+      message: `Reminder "${row.title}" created. ${summary}.` };
+  }
+  if (toolName === 'create_reminders_batch') {
+    const batch = remindersBatchArguments.parse(payload);
+    const citations: RecordCitation[] = [];
+    for (const item of batch.reminders) {
+      const { notes, ...args } = item;
+      const row = await createImportantDate(org, actor.userId, CreateImportantDateSchema.parse({ ...args, description: notes }), db);
+      const summary = `Scheduled for ${row.dueDate.toISOString().slice(0, 10)}`;
+      citations.push({
+        type: 'record',
+        recordType: 'reminder',
+        recordId: row.id,
+        title: row.title,
+        subtitle: summary,
+        url: `/reminders?id=${encodeURIComponent(row.id)}`,
+      });
+    }
+    return {
+      status: 'COMPLETED',
+      citation: citations[0],
+      citations,
+      message: `Created ${citations.length} reminder(s): ${citations.map(c => `"${c.title}" (${c.subtitle})`).join('; ')}.`,
+    };
   }
 
   const record = recordArguments.parse(payload);

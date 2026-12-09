@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation"
 import { useUser, SignOutButton } from "@clerk/nextjs"
 import {
   FolderOpen, ShieldCheck, CreditCard, BellRing, Sparkles, ListChecks, CalendarRange,
-  Inbox, Settings, HeartPulse, Scale, Landmark, Users, Plus, Menu, LogOut, ChevronDown, FileStack,
+  Inbox, Settings, HeartPulse, Scale, Landmark, Users, Plus, Menu, LogOut, ChevronDown, FileStack, Layers, FileText,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
@@ -33,6 +33,8 @@ const lifeCategories = [
   { href: "/documents?category=LEGAL_ESTATE", label: "Legal & estate", icon: Scale },
   { href: "/documents?category=TAXES_FINANCE", label: "Property & taxes", icon: Landmark },
   { href: "/documents?category=FAMILY_IDENTITY", label: "Family & vital records", icon: Users },
+  { href: "/documents?category=MISCELLANEOUS", label: "Miscellaneous", icon: Layers },
+  { href: "/documents?category=OTHER", label: "Other documents", icon: FileText },
 ] as const
 
 export interface LifekeeperSidebarProps {

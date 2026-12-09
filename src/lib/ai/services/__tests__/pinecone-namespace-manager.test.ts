@@ -37,7 +37,7 @@ jest.mock('@/lib/prisma', () => ({
   },
 }))
 
-import { prisma as mockPrisma } from '@/lib/prisma'
+const { prisma: mockPrisma } = jest.requireMock<{ prisma: { organization: { findUnique: jest.Mock } } }>('@/lib/prisma')
 
 describe('PineconeNamespaceManager', () => {
   let namespaceManager: PineconeNamespaceManager

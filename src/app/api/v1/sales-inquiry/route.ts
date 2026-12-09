@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { checkIPRateLimit } from '@/lib/rate-limit'
 
 const salesInquirySchema = z.object({
   name: z.string().min(2, 'Name must be at least 2 characters').describe('Full name of the person contacting sales'),
@@ -148,6 +149,14 @@ const salesInquirySchema = z.object({
  */
 export async function POST(request: NextRequest) {
   try {
+    const rateLimit = await checkIPRateLimit(request, 10, 60_000)
+    if (!rateLimit.success) {
+      return NextResponse.json(
+        { error: 'Too many inquiries submitted. Please try again shortly.' },
+        { status: 429, headers: rateLimit.headers }
+      )
+    }
+
     // Get real IP address - check multiple headers in order of reliability
     const forwardedFor = request.headers.get('x-forwarded-for')
     const realIp = request.headers.get('x-real-ip')
@@ -155,25 +164,12 @@ export async function POST(request: NextRequest) {
     const vercelIp = request.headers.get('x-vercel-forwarded-for') // Vercel specific
     const clientIp = request.headers.get('client-ip')
 
-    // Parse x-forwarded-for to get the actual client IP (first in the chain)
     const ip = forwardedFor?.split(',')[0].trim() ||
                 cfConnectingIp ||
                 vercelIp?.split(',')[0].trim() ||
                 realIp ||
                 clientIp ||
-                request.headers.get('x-forwarded-for')?.split(',')[0] || // Next.js built-in IP detection
                 '127.0.0.1'
-
-    // Log all headers for debugging IP detection
-    console.log('IP Detection Debug:', {
-      'x-forwarded-for': forwardedFor,
-      'x-real-ip': realIp,
-      'cf-connecting-ip': cfConnectingIp,
-      'x-vercel-forwarded-for': vercelIp,
-      'client-ip': clientIp,
-      'forwardedIp': request.headers.get('x-forwarded-for')?.split(',')[0],
-      'detected': ip
-    })
 
     // Parse and validate request body
     const body = await request.json()
@@ -184,39 +180,25 @@ export async function POST(request: NextRequest) {
     const randomId = Math.random().toString(36).substring(2, 11)
     const inquiryId = `INQ-${timestamp}-${randomId}`
 
-    // Get timestamp in user's timezone if provided
     const utcTime = new Date()
+    let userLocalTime = utcTime.toISOString()
+    if (validatedData.userTimezone) {
+      try {
+        const formatted = utcTime.toLocaleString('en-US', { timeZone: validatedData.userTimezone })
+        const parsedLocal = new Date(formatted)
+        if (!Number.isNaN(parsedLocal.getTime())) {
+          userLocalTime = parsedLocal.toISOString()
+        }
+      } catch {
+        // Ignore invalid timezone strings instead of crashing
+      }
+    }
 
-    // Convert to user's timezone and format as ISO string
-    const userLocalTime = validatedData.userTimezone
-      ? new Date(utcTime.toLocaleString('en-US', { timeZone: validatedData.userTimezone })).toISOString()
-      : utcTime.toISOString()
-
-    // Console log the incoming data for debugging
-    console.log('=== NEW SALES INQUIRY RECEIVED ===')
-    console.log('Inquiry ID:', inquiryId)
-    console.log('Timestamp (UTC):', utcTime.toISOString())
-    console.log('Timestamp (User Local):', userLocalTime)
-    console.log('User Timezone:', validatedData.userTimezone || 'Not detected')
-    console.log('Contact Information:', {
-      name: validatedData.name,
-      email: validatedData.email,
-      phone: validatedData.phone
-    })
-    console.log('Inquiry Details:', {
-      subject: validatedData.subject,
+    console.info('Sales inquiry received:', {
+      inquiryId,
       context: validatedData.context || 'general',
-      planName: validatedData.planName || 'N/A'
+      planName: validatedData.planName || 'N/A',
     })
-    console.log('Message:', validatedData.message)
-    console.log('Request Metadata:', {
-      ip: ip,
-      userAgent: request.headers.get('user-agent') || 'unknown',
-      referrer: request.headers.get('referer') || 'direct',
-      origin: request.headers.get('origin') || 'unknown',
-      country: request.headers.get('cf-ipcountry') || 'unknown' // Cloudflare provides this
-    })
-    console.log('===================================')
 
     // Prepare webhook payload with all relevant information
     const webhookPayload = {
@@ -289,13 +271,7 @@ export async function POST(request: NextRequest) {
         // Don't fail the request if webhook fails - inquiry was still received
       }
     } else {
-      // Log for manual processing if no webhook configured
-      console.log('Sales inquiry received (no webhook configured):', {
-        inquiryId,
-        email: validatedData.email,
-        context: validatedData.context,
-        planName: validatedData.planName
-      })
+      console.info('Sales inquiry stored without external webhook:', { inquiryId })
     }
 
     // Return success response
@@ -312,7 +288,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(
         {
           error: 'Validation failed',
-          details: error.errors.map(err => ({
+          details: error.issues.map(err => ({
             field: err.path.join('.'),
             message: err.message
           }))

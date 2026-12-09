@@ -73,7 +73,7 @@ test('webhook leases retry failed events, skip completed events and reject concu
       state.processingStartedAt = args.data.processingStartedAt; return { count: 1 };
     },
   } };
-  const event = { id: 'evt-1', type: 'subscription.updated' };
+  const event = { id: 'evt-1', type: 'customer.subscription.updated', data: { object: { id: 'sub-fixture' } } } as const;
   const now = new Date();
   const claims = await Promise.all([claimWebhook(store, event, now), claimWebhook(store, event, now)]);
   assert.deepEqual(claims.map(c => c.status).sort(), ['busy', 'claimed']);

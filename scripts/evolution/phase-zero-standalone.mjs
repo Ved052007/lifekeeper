@@ -76,6 +76,26 @@ try {
     async () => { await probe('/api/v1/account/export', 401); },
     async () => { await probe('/api/v1/ai/document-chat', 401, 'POST'); },
     async () => { await probe('/api/v1/records/evidence-packs', 401); },
+    async () => {
+      if (!['--phase-seven', '--release-completion'].includes(process.argv[3])) return;
+      for (const method of ['GET', 'POST']) {
+        const retired = await probe('/api/uploadthing', 410, method);
+        assert.equal(retired.headers.get('cache-control'), 'private, no-store');
+      }
+    },
+    async () => {
+      if (process.argv[3] !== '--release-completion') return;
+      const packedRequire = createRequire(server);
+      const excelPath = packedRequire.resolve('exceljs');
+      assert.ok(excelPath.startsWith(standalone + path.sep), 'ExcelJS must load from the packaged artifact');
+      const { Workbook } = packedRequire('exceljs');
+      const workbook = new Workbook();
+      workbook.addWorksheet('Synthetic').getCell('A1').value = 247;
+      const reopened = new Workbook();
+      await reopened.xlsx.load(await workbook.xlsx.writeBuffer());
+      assert.equal(reopened.getWorksheet('Synthetic').getCell('A1').value, 247);
+      report.workbook = { packagedRoundTrip: true };
+    },
     async () => { await ocr(); },
   ];
   report.failures = [];

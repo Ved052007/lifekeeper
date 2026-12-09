@@ -30,4 +30,21 @@ describe('EnhancedCacheManager & Auto-Recovery Flush Verification', () => {
     expect(['connected', 'disconnected', 'degraded']).toContain(metrics.connectionStatus);
     expect(typeof metrics.hitRate).toBe('number');
   });
+
+  test('account-scoped cache hits and misses return data', async () => {
+    const value = { name: 'Synthetic preferences' };
+    const get = jest.spyOn(cacheManager, 'get').mockResolvedValueOnce(null).mockResolvedValueOnce(value);
+    const set = jest.spyOn(cacheManager, 'set').mockResolvedValue(true);
+    const fetchPreferences = jest.fn().mockResolvedValue(value);
+    const scope = { userId: 'fixture-user', organizationId: 'fixture-organization' };
+    try {
+      await expect(cacheManager.withCache('fixture', fetchPreferences, scope)).resolves.toMatchObject({ data: value, cached: false });
+      await expect(cacheManager.withCache('fixture', fetchPreferences, scope)).resolves.toMatchObject({ data: value, cached: true });
+      expect(fetchPreferences).toHaveBeenCalledTimes(1);
+      expect(set).toHaveBeenCalledTimes(1);
+    } finally {
+      get.mockRestore();
+      set.mockRestore();
+    }
+  });
 });

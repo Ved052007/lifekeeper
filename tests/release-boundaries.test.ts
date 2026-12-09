@@ -1,4 +1,3 @@
-import { auth } from '@clerk/nextjs/server';
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
 import { defaultVectorSearch } from '@/lib/ai/services/vector-search';
@@ -31,7 +30,7 @@ function request(path: string, body?: Record<string, unknown>) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  (auth as jest.Mock).mockResolvedValue(signedIn);
+  jest.requireMock<{ auth: jest.Mock }>('@clerk/nextjs/server').auth.mockResolvedValue(signedIn);
   (prisma.user.findFirst as jest.Mock).mockResolvedValue(member);
   (prisma.user.findUnique as jest.Mock).mockResolvedValue(member);
 });

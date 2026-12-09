@@ -10,8 +10,8 @@ export const OrganizationCreateSchema = z
     slug: z.string().min(1).max(200).optional(),
     billingEmail: z.string().email().optional().nullable(),
     planType: z.string().optional().nullable(),
-    settings: z.record(z.any()).optional(),
-    features: z.record(z.any()).optional(),
+    settings: z.record(z.string(), z.any()).optional(),
+    features: z.record(z.string(), z.any()).optional(),
   })
   .passthrough();
 

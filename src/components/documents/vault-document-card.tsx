@@ -26,6 +26,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { getCategoryMeta } from '@/lib/documents/categories'
 
 export interface DocumentItem {
   id: string
@@ -54,18 +55,6 @@ interface VaultDocumentCardProps {
   onDelete: (doc: DocumentItem) => void
 }
 
-const CATEGORY_COLORS: Record<string, { label: string; badge: string }> = {
-  INSURANCE: { label: 'Insurance', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  HEALTH_MEDICAL: { label: 'Health & Medical', badge: 'bg-teal-50 text-teal-800 border-teal-200' },
-  LEGAL_ESTATE: { label: 'Legal & Estate', badge: 'bg-amber-50 text-amber-800 border-amber-200' },
-  TAXES_FINANCE: { label: 'Taxes & Finance', badge: 'bg-blue-50 text-blue-800 border-blue-200' },
-  FAMILY_IDENTITY: { label: 'Family & Identity', badge: 'bg-purple-50 text-purple-800 border-purple-200' },
-  PROPERTY_VEHICLE: { label: 'Property & Vehicle', badge: 'bg-stone-100 text-stone-800 border-stone-200' },
-  RECEIPTS_WARRANTIES: { label: 'Warranties & Receipts', badge: 'bg-orange-50 text-orange-800 border-orange-200' },
-  EMPLOYMENT_CAREER: { label: 'Employment', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-  OTHER: { label: 'General', badge: 'bg-warm-light text-warm-ink border-warm-border' },
-}
-
 export function VaultDocumentCard({
   document,
   onPreview,
@@ -75,7 +64,7 @@ export function VaultDocumentCard({
   onRestore,
   onDelete,
 }: VaultDocumentCardProps) {
-  const categoryInfo = CATEGORY_COLORS[document.documentType] || CATEGORY_COLORS.OTHER
+  const categoryInfo = getCategoryMeta(document.documentType, document.tags)
 
   const formatFileSize = (bytes: number) => {
     if (!bytes || bytes === 0) return '0 B'

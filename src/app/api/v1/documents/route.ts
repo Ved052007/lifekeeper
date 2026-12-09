@@ -98,14 +98,26 @@ export async function GET(request: NextRequest) {
       whereClause.folderId = folderId === 'null' || folderId === '' ? null : folderId
     }
 
-    // Category / documentType filter
+    // Category / documentType filter (supports 'MISCELLANEOUS' via OTHER + tag)
+    let requiredTags: string[] = []
     if (category && category !== 'ALL') {
-      whereClause.documentType = category
+      if (category === 'MISCELLANEOUS') {
+        whereClause.documentType = 'OTHER'
+        requiredTags.push('miscellaneous')
+      } else {
+        whereClause.documentType = category
+      }
     }
 
     // Tag filter
     if (tag && tag !== 'ALL') {
-      whereClause.tags = { has: tag }
+      requiredTags.push(tag)
+    }
+
+    if (requiredTags.length === 1) {
+      whereClause.tags = { has: requiredTags[0] }
+    } else if (requiredTags.length > 1) {
+      whereClause.tags = { hasEvery: Array.from(new Set(requiredTags)) }
     }
 
     // Workflow status filter

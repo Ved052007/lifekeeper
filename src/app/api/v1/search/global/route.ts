@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { db } from '@/lib/db';
+import { getCurrentUser } from '@/lib/auth';
 import { checkRateLimit, rateLimitConfigs } from '@/lib/rate-limit';
 
 export interface GlobalSearchResultItem {
@@ -20,10 +21,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const user = await db.user.findUnique({
-      where: { clerkId: userId },
-      select: { id: true, organizationId: true },
-    });
+    const user = await getCurrentUser();
 
     if (!user) {
       return NextResponse.json({ success: false, error: 'Account not found' }, { status: 403 });

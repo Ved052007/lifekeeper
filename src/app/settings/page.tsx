@@ -147,18 +147,20 @@ export default function SettingsPage() {
         const pref = prefsResult.value.preferences;
         setNotifications(prev => ({
           ...prev,
-          leadDays: pref.reminderLeadDays || prev.leadDays,
-          emailReminders: Boolean(pref.emailEnabled ?? prev.emailReminders),
-          inAppAlerts: Boolean(pref.inAppEnabled ?? prev.inAppAlerts),
+          leadDays: pref.defaultLeadDays ?? pref.reminderLeadDays ?? prev.leadDays,
+          emailReminders: Boolean(pref.email ?? pref.emailEnabled ?? prev.emailReminders),
+          inAppAlerts: Boolean(pref.inApp ?? pref.inAppEnabled ?? prev.inAppAlerts),
         }));
       }
 
-      if (usageResult.status === 'fulfilled' && usageResult.value?.data) {
-        const u = usageResult.value.data;
+      const usageStats = usageResult.status === 'fulfilled'
+        ? (usageResult.value?.stats ?? usageResult.value?.data)
+        : null;
+      if (usageStats) {
         setAiUsage(prev => ({
           ...prev,
-          tokensUsed: u.totalTokens || prev.tokensUsed,
-          queriesCount: u.totalRequests || prev.queriesCount,
+          tokensUsed: usageStats.totalTokens ?? prev.tokensUsed,
+          queriesCount: usageStats.totalRequests ?? prev.queriesCount,
         }));
       }
     };
@@ -213,21 +215,26 @@ export default function SettingsPage() {
   };
 
   const handleSaveNotifications = async () => {
+    setSaveError(null);
     localStorage.setItem('lifekeeper_notifications', JSON.stringify(notifications));
     try {
-      await fetch('/api/v1/reminders/preferences', {
-        method: 'POST',
+      const res = await fetch('/api/v1/reminders/preferences', {
+        method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          reminderLeadDays: notifications.leadDays,
-          emailEnabled: notifications.emailReminders,
-          inAppEnabled: notifications.inAppAlerts,
+          defaultLeadDays: notifications.leadDays,
+          email: notifications.emailReminders,
+          inApp: notifications.inAppAlerts,
         }),
       });
+      if (!res.ok) {
+        throw new Error('Failed to save notification preferences');
+      }
       setSaveSuccess(true);
       setTimeout(() => setSaveSuccess(false), 3000);
     } catch (err) {
       console.warn('Save preferences notice:', err);
+      setSaveError('Unable to save notification preferences right now.');
     }
   };
 

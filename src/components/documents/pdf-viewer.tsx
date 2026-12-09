@@ -6,20 +6,22 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, Eye, Download } from 'lucide-react'
 
-// Configure PDF.js worker to match the installed version
-pdfjs.GlobalWorkerOptions.workerSrc = `//cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`
+// Configure PDF.js worker to use same-origin static worker matched to react-pdf's pdfjs-dist version
+pdfjs.GlobalWorkerOptions.workerSrc = '/pdf-worker/pdf.worker.min.mjs'
 
 interface PDFViewerProps {
   file: File
   fileName: string
   onDownload: () => void
   onOpenExternal: () => void
+  onFallbackToNative?: () => void
 }
 
 export const PDFViewer: React.FC<PDFViewerProps> = ({ 
   file, 
   onDownload, 
-  onOpenExternal 
+  onOpenExternal,
+  onFallbackToNative,
 }) => {
   const [numPages, setNumPages] = useState<number>(0)
   const [pageNumber, setPageNumber] = useState<number>(1)
@@ -37,6 +39,7 @@ export const PDFViewer: React.FC<PDFViewerProps> = ({
     console.error('PDF loading error:', error)
     setLoading(false)
     setError('Failed to load PDF document')
+    onFallbackToNative?.()
   }
 
   const goToPrevPage = () => {

@@ -106,6 +106,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth, currentUser } from '@clerk/nextjs/server'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { provisionUser } from '@/lib/auth/provision-user'
 import { UserUpdateSchema } from '@/lib/validations'
 import { handleApiError, asyncHandler, commonErrors } from '@/lib/api-errors'
 import { withRateLimit, rateLimitConfigs } from '@/lib/rate-limit'
@@ -123,7 +124,7 @@ async function fetchUserData(userId: string) {
 
   // Get user from local database
   const dbUser = await db.user.findUnique({
-    where: { clerkId: userId },
+    where: { clerkId: userId, deletedAt: null },
     include: { 
       organization: {
         select: {
@@ -221,35 +222,21 @@ export const PATCH = asyncHandler(async (request: NextRequest) => {
 
     // Check if user exists in database
     let dbUser = await db.user.findUnique({
-      where: { clerkId: userId }
+      where: { clerkId: userId, deletedAt: null }
     })
 
     if (!dbUser) {
-      // Create user if doesn't exist (shouldn't happen in normal flow)
       const clerkUser = await currentUser()
       if (!clerkUser) {
         throw commonErrors.notFound('User session')
       }
 
-      // Create organization first if needed
-      const organization = await db.organization.create({
+      const provisioned = await provisionUser(clerkUser)
+      dbUser = await db.user.update({
+        where: { id: provisioned.id },
         data: {
-          name: `${clerkUser.firstName || 'User'} ${clerkUser.lastName || 'Organization'}`,
-          slug: `org-${userId.slice(0, 8)}`,
-        }
-      })
-
-      dbUser = await db.user.create({
-        data: {
-          clerkId: userId,
-          email: clerkUser.emailAddresses[0]?.emailAddress || '',
-          firstName: clerkUser.firstName,
-          lastName: clerkUser.lastName,
-          imageUrl: clerkUser.imageUrl,
-          organizationId: organization.id,
-          role: 'OWNER',
-          lastActiveAt: new Date(),
-          ...validatedData
+          ...validatedData,
+          lastActiveAt: new Date()
         }
       })
     } else {

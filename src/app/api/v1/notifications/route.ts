@@ -23,7 +23,7 @@ const CreateNotificationSchema = z.object({
     .describe("Notification priority level affecting display order and styling. LOW for informational, MEDIUM for standard notifications, HIGH for important alerts, URGENT for critical notifications requiring immediate attention."),
   userId: z.string().optional()
     .describe("Optional user ID for user-specific notifications. When provided, notification is only visible to this user. When null, notification is organization-wide and visible to all team members."),
-  metadata: z.record(z.any()).optional()
+  metadata: z.record(z.string(), z.any()).optional()
     .describe("Optional metadata object for additional notification context. Can contain any key-value pairs. Used for storing notification-specific data like opportunity IDs, contract values, or other relevant information."),
   expiresAt: z.string().datetime().optional()
     .describe("Optional expiration date in ISO datetime format. Notifications expire and are automatically hidden after this time. Used for time-sensitive alerts and temporary notifications.")
@@ -61,12 +61,8 @@ const CreateNotificationSchema = z.object({
 //   .describe("Schema for updating existing notifications. Supports changing read status, priority, and expiration.");
 
 export const GET = asyncHandler(async (request: NextRequest) => {
-  console.log('Notifications GET: Starting request');
-  console.log('Notifications GET: Headers:', Object.fromEntries(request.headers.entries()));
-
   // Try to get userId from auth() (cookie-based)
   let { userId } = await auth();
-  console.log('Notifications GET: userId from auth():', userId);
 
   // If no userId from cookies, try to get it from Bearer token
   if (!userId) {
@@ -80,7 +76,6 @@ export const GET = asyncHandler(async (request: NextRequest) => {
           secretKey: envAuth.clerkSecretKey,
         });
         userId = verifiedToken.sub;
-        console.log('Notifications GET: userId from token:', userId);
       } catch (error) {
         console.error('Notifications GET: Token verification failed:', error);
       }
@@ -88,19 +83,17 @@ export const GET = asyncHandler(async (request: NextRequest) => {
   }
 
   if (!userId) {
-    console.log('Notifications GET: No userId, returning 401');
     throw commonErrors.unauthorized();
   }
 
   // Get user's organization (will sync user if not exists)
   const user = await getCurrentUser();
 
-  if (!user) {
-    console.log('Notifications GET: User not found in database, returning empty list for new user');
-    const { searchParams } = new URL(request.url);
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const offset = parseInt(searchParams.get('offset') || '0');
+  const { searchParams } = new URL(request.url);
+  const limit = Math.min(100, Math.max(1, parseInt(searchParams.get('limit') || '50', 10) || 50));
+  const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
 
+  if (!user) {
     // For new users who haven't been synced yet, return empty notifications
     return createSuccessResponse({
       notifications: [],
@@ -113,12 +106,9 @@ export const GET = asyncHandler(async (request: NextRequest) => {
     });
   }
 
-    const { searchParams } = new URL(request.url);
     const isRead = searchParams.get('isRead');
     const category = searchParams.get('category');
     const priority = searchParams.get('priority');
-    const limit = parseInt(searchParams.get('limit') || '50');
-    const offset = parseInt(searchParams.get('offset') || '0');
 
     // Build filters for notifications that user can see
     const notificationWhere: any = {
@@ -259,6 +249,23 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const validatedData = CreateNotificationSchema.parse(body);
 
+    if (validatedData.userId) {
+      const targetUser = await db.user.findFirst({
+        where: {
+          id: validatedData.userId,
+          organizationId: user.organizationId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!targetUser) {
+        return NextResponse.json(
+          { error: 'Target user must belong to your organization' },
+          { status: 403 }
+        );
+      }
+    }
+
     // Create notification (no longer tracking read/isRead at notification level)
     const notification = await db.notification.create({
       data: {
@@ -315,7 +322,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof z.ZodError) {
       return NextResponse.json(
-        { error: 'Validation error', details: error.errors },
+        { error: 'Validation error', details: error.issues },
         { status: 400 }
       );
     }

@@ -1,9 +1,12 @@
 'use client'
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import React, { useState, useEffect, useMemo, useRef } from 'react'
 import Image from 'next/image'
 import { useSearchParams } from 'next/navigation'
 import { useAuth } from '@clerk/nextjs'
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query'
+import { DASHBOARD_OVERVIEW_QUERY_KEY } from '@/lib/queries/dashboard-overview'
+import { RECORDS_SUMMARY_QUERY_KEY } from '@/lib/queries/records-summary'
 import {
   Upload,
   FolderPlus,
@@ -33,18 +36,11 @@ import {
 } from './vault-folder-dialogs'
 import { VaultEditModal } from './vault-edit-modal'
 import { FileViewerModal } from './file-viewer-modal'
+import { LIFE_ADMIN_CATEGORIES } from '@/lib/documents/categories'
 
 const CATEGORIES = [
   { id: 'ALL', label: 'All Documents' },
-  { id: 'INSURANCE', label: 'Insurance' },
-  { id: 'HEALTH_MEDICAL', label: 'Health & Medical' },
-  { id: 'LEGAL_ESTATE', label: 'Legal & Estate' },
-  { id: 'TAXES_FINANCE', label: 'Taxes & Finance' },
-  { id: 'FAMILY_IDENTITY', label: 'Family & Identity' },
-  { id: 'PROPERTY_VEHICLE', label: 'Property & Vehicle' },
-  { id: 'RECEIPTS_WARRANTIES', label: 'Receipts & Warranties' },
-  { id: 'EMPLOYMENT_CAREER', label: 'Employment' },
-  { id: 'OTHER', label: 'General / Other' },
+  ...LIFE_ADMIN_CATEGORIES.map(({ id, label }) => ({ id, label })),
 ]
 
 const VALID_CATEGORY_IDS = new Set(CATEGORIES.map((c) => c.id))
@@ -63,7 +59,8 @@ export interface VaultLibraryProps {
 }
 
 export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
-  const { isLoaded, isSignedIn } = useAuth()
+  const { isLoaded, isSignedIn, userId, orgId } = useAuth()
+  const queryClient = useQueryClient()
   const searchParams = useSearchParams()
   const rawCategoryParam = searchParams.get('category')
   const urlCategory =
@@ -71,12 +68,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
       ? rawCategoryParam
       : 'ALL'
   const urlFolderId = searchParams.get('folderId') ?? initialFolderId
-
-  // State
-  const [documents, setDocuments] = useState<DocumentItem[]>([])
-  const [folders, setFolders] = useState<FolderOption[]>([])
-  const [isLoading, setIsLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
 
   // Filters & Controls
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list')
@@ -89,15 +80,12 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
   const [sortOption, setSortOption] = useState('newest')
   const [showArchived, setShowArchived] = useState(false)
   const hasFilters = Boolean(searchQuery || selectedCategory !== 'ALL' || selectedFolderId || selectedTag)
-  const [prevSignedIn, setPrevSignedIn] = useState<boolean | null>(null)
 
   // Pagination & Debounced Search
   const [debouncedSearch, setDebouncedSearch] = useState(searchQuery)
   const [currentPage, setCurrentPage] = useState(1)
-  const [totalPages, setTotalPages] = useState(1)
-  const [totalCount, setTotalCount] = useState(0)
 
-  // Sync URL query parameters and auth state without calling setState inside useEffect
+  // Sync URL query parameters without calling setState inside useEffect
   if (urlCategory !== prevUrlCategory) {
     setPrevUrlCategory(urlCategory)
     setSelectedCategory(urlCategory)
@@ -107,19 +95,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
     setPrevUrlFolderId(urlFolderId)
     setSelectedFolderId(urlFolderId)
     setCurrentPage(1)
-  }
-  if (isLoaded && Boolean(isSignedIn) !== prevSignedIn) {
-    setPrevSignedIn(Boolean(isSignedIn))
-    if (!isSignedIn) {
-      setDocuments([])
-      setFolders([])
-      setTotalCount(0)
-      setTotalPages(1)
-      setError(null)
-      setIsLoading(false)
-    } else {
-      setIsLoading(true)
-    }
   }
 
   // Dialog states
@@ -139,181 +114,136 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
     setDocToPreview(row)
   }
 
-  // Debounce search query changes
+  // Debounce search query changes cleanly without resetting initial cache
   useEffect(() => {
+    const trimmed = searchQuery.trim()
+    if (trimmed === debouncedSearch.trim()) return
     const timer = setTimeout(() => {
       setDebouncedSearch(searchQuery)
       setCurrentPage(1)
     }, 300)
     return () => clearTimeout(timer)
-  }, [searchQuery])
+  }, [searchQuery, debouncedSearch])
 
-  // Fetch Folders
-  const fetchFoldersData = useCallback(async () => {
-    try {
+  const foldersQuery = useQuery<FolderOption[], Error>({
+    queryKey: ['vault-folders', userId, orgId],
+    enabled: Boolean(isLoaded && isSignedIn),
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    queryFn: async () => {
       const res = await fetch('/api/v1/folders?flat=true')
-      if (res.ok) {
-        const data = await res.json()
-        const fetched = data.folders || []
-        return fetched.map((f: any) => ({ id: f.id, name: f.name, color: f.color }))
-      }
-    } catch (err) {
-      console.warn('Failed to load folders:', err)
-    }
-    return null
-  }, [])
+      if (!res.ok) throw new Error(`Failed to load folders (${res.status})`)
+      const data = await res.json()
+      return (data.folders || []).map((f: any) => ({ id: f.id, name: f.name, color: f.color }))
+    },
+  })
 
-  const loadFolders = async () => {
-    const mapped = await fetchFoldersData()
-    if (mapped) {
-      setFolders(mapped)
-    }
-  }
+  const documentFilterKey = useMemo(
+    () => ({
+      showArchived,
+      selectedFolderId,
+      selectedCategory,
+      selectedTag,
+      search: debouncedSearch.trim(),
+      sortOption,
+      currentPage,
+    }),
+    [showArchived, selectedFolderId, selectedCategory, selectedTag, debouncedSearch, sortOption, currentPage]
+  )
 
-  // Fetch Documents
-  const loadDocuments = async () => {
-    setError(null)
-    try {
+  const documentsQuery = useQuery<{ documents: DocumentItem[]; total: number; totalPages: number }, Error>({
+    queryKey: ['vault-documents', userId, orgId, documentFilterKey],
+    enabled: Boolean(isLoaded && isSignedIn),
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    gcTime: 5 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: 1,
+    queryFn: async () => {
       const params = new URLSearchParams()
-      if (showArchived) {
+      if (documentFilterKey.showArchived) {
         params.set('includeDeleted', 'true')
         params.set('workflowStatus', 'ARCHIVED')
       }
-      if (selectedFolderId) {
-        params.set('folderId', selectedFolderId)
-      }
-      if (selectedCategory !== 'ALL') {
-        params.set('category', selectedCategory)
-      }
-      if (selectedTag) {
-        params.set('tag', selectedTag)
-      }
-      if (debouncedSearch.trim()) {
-        params.set('search', debouncedSearch.trim())
-      }
-      params.set('sort', sortOption)
-      params.set('page', String(currentPage))
+      if (documentFilterKey.selectedFolderId) params.set('folderId', documentFilterKey.selectedFolderId)
+      if (documentFilterKey.selectedCategory !== 'ALL') params.set('category', documentFilterKey.selectedCategory)
+      if (documentFilterKey.selectedTag) params.set('tag', documentFilterKey.selectedTag)
+      if (documentFilterKey.search) params.set('search', documentFilterKey.search)
+      params.set('sort', documentFilterKey.sortOption)
+      params.set('page', String(documentFilterKey.currentPage))
       params.set('limit', '24')
 
       const res = await fetch(`/api/v1/documents?${params.toString()}`)
+      if (res.status === 401) {
+        return { documents: [], total: 0, totalPages: 1 }
+      }
       if (!res.ok) {
-        if (res.status === 401) {
-          setDocuments([])
-          setTotalCount(0)
-          setTotalPages(1)
-          return
-        }
         throw new Error(`Failed to load documents (${res.status})`)
       }
-
       const data = await res.json()
-      setDocuments(data.documents || [])
-      setTotalCount(data.total ?? data.documents?.length ?? 0)
-      setTotalPages(data.totalPages ?? 1)
-    } catch (err: any) {
-      console.error('Error fetching documents:', err)
-      setError(err.message || 'Unable to load vault documents')
-    } finally {
-      setIsLoading(false)
-    }
+      const docs = (data.documents || []) as DocumentItem[]
+      return {
+        documents: docs,
+        total: data.total ?? docs.length ?? 0,
+        totalPages: data.totalPages ?? 1,
+      }
+    },
+  })
+
+  const folders = useMemo(
+    () => (isSignedIn ? (foldersQuery.data ?? []) : []),
+    [isSignedIn, foldersQuery.data]
+  )
+  const documents = useMemo(
+    () => (isSignedIn ? (documentsQuery.data?.documents ?? []) : []),
+    [isSignedIn, documentsQuery.data]
+  )
+  const totalCount = isSignedIn ? (documentsQuery.data?.total ?? 0) : 0
+  const totalPages = isSignedIn ? (documentsQuery.data?.totalPages ?? 1) : 1
+  const isLoading = !isLoaded || (Boolean(isSignedIn) && documentsQuery.isPending)
+  const error = isSignedIn ? (documentsQuery.error?.message ?? null) : null
+
+  const loadFolders = () => {
+    void queryClient.invalidateQueries({ queryKey: ['vault-folders'] })
   }
 
-  useEffect(() => {
-    if (!isLoaded || !isSignedIn) return
-    let active = true
-    fetchFoldersData().then((mapped) => {
-      if (active && mapped) setFolders(mapped)
-    })
-    return () => {
-      active = false
-    }
-  }, [fetchFoldersData, isLoaded, isSignedIn])
+  const loadDocuments = () => {
+    void queryClient.invalidateQueries({ queryKey: ['vault-documents'] })
+    void queryClient.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY })
+    void queryClient.invalidateQueries({ queryKey: RECORDS_SUMMARY_QUERY_KEY })
+  }
 
-  useEffect(() => {
-    if (!isLoaded || !isSignedIn) return
-
-    let active = true
-    const params = new URLSearchParams()
-    if (showArchived) {
-      params.set('includeDeleted', 'true')
-      params.set('workflowStatus', 'ARCHIVED')
-    }
-    if (selectedFolderId) params.set('folderId', selectedFolderId)
-    if (selectedCategory !== 'ALL') params.set('category', selectedCategory)
-    if (selectedTag) params.set('tag', selectedTag)
-    if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim())
-    params.set('sort', sortOption)
-    params.set('page', String(currentPage))
-    params.set('limit', '24')
-
-    fetch(`/api/v1/documents?${params.toString()}`)
-      .then(async (res) => {
-        if (!active) return
-        if (!res.ok) {
-          if (res.status === 401) {
-            setDocuments([])
-            setTotalCount(0)
-            setTotalPages(1)
-            setError(null)
-            return
-          }
-          throw new Error(`Failed to load documents (${res.status})`)
-        }
-        const data = await res.json()
-        if (!active) return
-        setError(null)
-        setDocuments(data.documents || [])
-        setTotalCount(data.total ?? data.documents?.length ?? 0)
-        setTotalPages(data.totalPages ?? 1)
-      })
-      .catch((err: any) => {
-        if (!active) return
-        console.error('Error fetching documents:', err)
-        setError(err.message || 'Unable to load vault documents')
-      })
-      .finally(() => {
-        if (active) setIsLoading(false)
-      })
-
-    return () => {
-      active = false
-    }
-  }, [isLoaded, isSignedIn, showArchived, selectedFolderId, selectedCategory, selectedTag, debouncedSearch, sortOption, currentPage])
-
-  // Filter setters that reset pagination cleanly without triggering cascading effects
+  // Filter setters that reset pagination cleanly while keeping cached placeholder data
   const handleToggleArchived = () => {
-    if (isSignedIn) setIsLoading(true)
     setCurrentPage(1)
     setShowArchived((prev) => !prev)
   }
 
   const handleFolderChange = (nextFolderId: string | null) => {
-    if (isSignedIn) setIsLoading(true)
     setCurrentPage(1)
     setSelectedFolderId(nextFolderId)
   }
 
   const handleCategoryChange = (nextCategory: string) => {
-    if (isSignedIn) setIsLoading(true)
     setCurrentPage(1)
     setSelectedCategory(nextCategory)
   }
 
   const handleTagChange = (nextTag: string | null) => {
-    if (isSignedIn) setIsLoading(true)
     setCurrentPage(1)
     setSelectedTag(nextTag)
   }
 
   const handleSortChange = (nextSort: string) => {
-    if (isSignedIn) setIsLoading(true)
     setCurrentPage(1)
     setSortOption(nextSort)
   }
 
   const handleClearFilters = () => {
-    if (isSignedIn) setIsLoading(true)
     setSearchQuery('')
+    setDebouncedSearch('')
     setSelectedCategory('ALL')
     setSelectedFolderId(null)
     setSelectedTag(null)
@@ -354,7 +284,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         body: JSON.stringify({ workflowStatus: 'ARCHIVED' }),
       })
       if (res.ok) {
-        setIsLoading(true)
         loadDocuments()
       }
     } catch (err) {
@@ -370,7 +299,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         body: JSON.stringify({ restore: true, workflowStatus: 'DRAFT' }),
       })
       if (res.ok) {
-        setIsLoading(true)
         loadDocuments()
       }
     } catch (err) {
@@ -386,7 +314,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
       })
       if (res.ok) {
         setDocToDelete(null)
-        setIsLoading(true)
         loadDocuments()
       }
     } catch (err) {
@@ -661,8 +588,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
           description={error}
           actionLabel="Retry"
           onAction={() => {
-            setIsLoading(true)
-            loadDocuments()
+            void documentsQuery.refetch()
           }}
           variant="card"
         />
@@ -757,10 +683,9 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
               variant="outline"
               size="sm"
               onClick={() => {
-                setIsLoading(true)
                 setCurrentPage((p) => Math.max(1, p - 1))
               }}
-              disabled={currentPage <= 1 || isLoading}
+              disabled={currentPage <= 1 || isLoading || documentsQuery.isFetching}
               className="h-8 text-xs px-3"
             >
               Previous
@@ -769,10 +694,9 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
               variant="outline"
               size="sm"
               onClick={() => {
-                setIsLoading(true)
                 setCurrentPage((p) => Math.min(totalPages, p + 1))
               }}
-              disabled={currentPage >= totalPages || isLoading}
+              disabled={currentPage >= totalPages || isLoading || documentsQuery.isFetching}
               className="h-8 text-xs px-3"
             >
               Next
@@ -786,7 +710,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         isOpen={isUploadOpen}
         onClose={() => setIsUploadOpen(false)}
         onUploadSuccess={() => {
-          setIsLoading(true)
           loadDocuments()
         }}
         folders={folders}
@@ -808,7 +731,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         folder={folderToRename}
         onSuccess={() => {
           loadFolders()
-          setIsLoading(true)
           loadDocuments()
         }}
       />
@@ -822,7 +744,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
             setSelectedFolderId(null)
           }
           loadFolders()
-          setIsLoading(true)
           loadDocuments()
         }}
       />
@@ -834,7 +755,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         document={docToMove}
         folders={folders}
         onSuccess={() => {
-          setIsLoading(true)
           loadDocuments()
         }}
       />
@@ -845,7 +765,6 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         onClose={() => setDocToEdit(null)}
         document={docToEdit}
         onSuccess={() => {
-          setIsLoading(true)
           loadDocuments()
         }}
       />

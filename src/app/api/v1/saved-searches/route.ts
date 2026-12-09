@@ -128,7 +128,7 @@ const CreateSavedSearchSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100, 'Name must be 100 characters or less'),
   description: z.string().max(500, 'Description must be 500 characters or less').optional(),
   category: z.string().max(50, 'Category must be 50 characters or less').optional(),
-  filters: z.record(z.any()).describe('SearchFilters object containing filter criteria'),
+  filters: z.record(z.string(), z.any()).describe('SearchFilters object containing filter criteria'),
   color: z.string().regex(/^#[0-9A-Fa-f]{6}$/, 'Color must be a valid hex color').optional(),
   icon: z.string().max(50, 'Icon must be 50 characters or less').optional(),
   isDefault: z.boolean().default(false),
@@ -224,7 +224,7 @@ export async function GET(request: NextRequest) {
     })
 
   } catch (error) {
-    if (error instanceof z.ZodError) return NextResponse.json({ success: false, error: 'Invalid query parameters', details: error.errors }, { status: 400 })
+    if (error instanceof z.ZodError) return NextResponse.json({ success: false, error: 'Invalid query parameters', details: error.issues }, { status: 400 })
     console.error('Error fetching saved searches:', error)
     return NextResponse.json({
       success: false,
@@ -357,7 +357,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         success: false,
         error: 'Invalid request data',
-        details: error.errors
+        details: error.issues
       }, { status: 400 })
     }
 

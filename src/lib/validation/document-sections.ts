@@ -4,7 +4,7 @@ export const UnifiedUpdateSchema = z
   .object({
     section: z.string().optional(),
     action: z.string().optional(),
-    data: z.record(z.any()).optional(),
+    data: z.record(z.string(), z.any()).optional(),
   })
   .passthrough();
 

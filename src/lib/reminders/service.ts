@@ -632,9 +632,31 @@ export async function getUserNotificationPreferences(
   userId: string,
   organizationId: string
 ): Promise<NotificationPreferences> {
-  const pref = await prisma.notificationPreference.findFirst({
-    where: { userId, category: 'GENERAL' },
-  });
+  const [pref, orgSetting] = await Promise.all([
+    prisma.notificationPreference.findFirst({
+      where: { userId, category: 'GENERAL' },
+    }),
+    prisma.organizationSettings
+      ?.findUnique?.({
+        where: {
+          organizationId_category: {
+            organizationId,
+            category: `REMINDER_PREFS_${userId}`,
+          },
+        },
+      })
+      .catch(() => null) ?? Promise.resolve(null),
+  ]);
+
+  const extra = (orgSetting?.settings ?? {}) as Record<string, unknown>;
+  const defaultLeadDays =
+    typeof extra.defaultLeadDays === 'number' && Number.isFinite(extra.defaultLeadDays)
+      ? extra.defaultLeadDays
+      : 7;
+  const notifyOnOverdue =
+    typeof extra.notifyOnOverdue === 'boolean' ? extra.notifyOnOverdue : true;
+  const dailySummaryEmail =
+    typeof extra.dailySummaryEmail === 'boolean' ? extra.dailySummaryEmail : false;
 
   if (!pref) {
     return {
@@ -642,10 +664,10 @@ export async function getUserNotificationPreferences(
       email: true,
       push: false,
       sms: false,
-      defaultLeadDays: 7,
+      defaultLeadDays,
       digestTime: '09:00',
-      notifyOnOverdue: true,
-      dailySummaryEmail: false,
+      notifyOnOverdue,
+      dailySummaryEmail,
     };
   }
 
@@ -654,10 +676,10 @@ export async function getUserNotificationPreferences(
     email: pref.email,
     push: pref.push,
     sms: pref.sms,
-    defaultLeadDays: 7,
+    defaultLeadDays,
     digestTime: pref.digestTime || '09:00',
-    notifyOnOverdue: true,
-    dailySummaryEmail: false,
+    notifyOnOverdue,
+    dailySummaryEmail,
   };
 }
 
@@ -666,31 +688,60 @@ export async function updateUserNotificationPreferences(
   organizationId: string,
   prefs: NotificationPreferences
 ): Promise<NotificationPreferences> {
-  await prisma.notificationPreference.upsert({
-    where: {
-      userId_category: {
-        userId,
-        category: 'GENERAL',
+  await Promise.all([
+    prisma.notificationPreference.upsert({
+      where: {
+        userId_category: {
+          userId,
+          category: 'GENERAL',
+        },
       },
-    },
-    create: {
-      userId,
-      organizationId,
-      category: 'GENERAL',
-      inApp: prefs.inApp,
-      email: prefs.email,
-      push: prefs.push,
-      sms: prefs.sms,
-      digestTime: prefs.digestTime,
-    },
-    update: {
-      inApp: prefs.inApp,
-      email: prefs.email,
-      push: prefs.push,
-      sms: prefs.sms,
-      digestTime: prefs.digestTime,
-    },
-  });
+      create: {
+        userId,
+        organizationId,
+        category: 'GENERAL',
+        inApp: prefs.inApp,
+        email: prefs.email,
+        push: prefs.push,
+        sms: prefs.sms,
+        digestTime: prefs.digestTime,
+      },
+      update: {
+        inApp: prefs.inApp,
+        email: prefs.email,
+        push: prefs.push,
+        sms: prefs.sms,
+        digestTime: prefs.digestTime,
+      },
+    }),
+    prisma.organizationSettings?.upsert?.({
+      where: {
+        organizationId_category: {
+          organizationId,
+          category: `REMINDER_PREFS_${userId}`,
+        },
+      },
+      create: {
+        organizationId,
+        category: `REMINDER_PREFS_${userId}`,
+        createdBy: userId,
+        updatedBy: userId,
+        settings: {
+          defaultLeadDays: prefs.defaultLeadDays,
+          notifyOnOverdue: prefs.notifyOnOverdue,
+          dailySummaryEmail: prefs.dailySummaryEmail,
+        },
+      },
+      update: {
+        updatedBy: userId,
+        settings: {
+          defaultLeadDays: prefs.defaultLeadDays,
+          notifyOnOverdue: prefs.notifyOnOverdue,
+          dailySummaryEmail: prefs.dailySummaryEmail,
+        },
+      },
+    }) ?? Promise.resolve(null),
+  ]);
 
   return prefs;
 }

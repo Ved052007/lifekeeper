@@ -215,7 +215,7 @@ export const FileProcessingResult = z.object({
             .optional()
             .describe('Whether image has alpha channel'),
           dpi: z.number().optional().describe('Image resolution in DPI'),
-          exif: z.record(z.any()).optional().describe('EXIF metadata'),
+          exif: z.record(z.string(), z.any()).optional().describe('EXIF metadata'),
         })
         .optional()
         .describe('Image-specific metadata'),

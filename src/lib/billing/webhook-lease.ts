@@ -9,7 +9,7 @@ export type WebhookLeaseResult =
 
 export async function claimWebhook(
   db: any,
-  event: Pick<Stripe.Event, 'id' | 'type' | 'data'>,
+  event: Pick<Stripe.Event, 'id' | 'type'> & { data: { object: unknown } },
   now: Date = new Date()
 ): Promise<WebhookLeaseResult> {
   const staleBefore = new Date(now.getTime() - LEASE_TTL_MS)

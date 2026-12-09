@@ -42,8 +42,8 @@ export async function POST(request: NextRequest) {
     }
 
     const user = await db.user.findUnique({
-      where: { clerkId: userId },
-      select: { id: true, organizationId: true, role: true, deletedAt: true, organization: { select: { deletedAt: true } } },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
+      select: { id: true, organizationId: true, role: true, deletedAt: true, organization: { select: { deletedAt: true, planType: true } } },
     });
 
     if (!user || user.deletedAt || user.organization.deletedAt) {
@@ -79,10 +79,11 @@ export async function POST(request: NextRequest) {
         return reply({ success: true });
       }
       const result = await confirmAssistantWrite(context, action.confirmationId, action.toolName, action.payload);
+      const resultCitations = result.citations?.length ? result.citations : [result.citation];
       const now = new Date().toISOString();
       const message: AssistantMessage = {
         id: `msg_${action.confirmationId}`, role: 'assistant', content: result.message, createdAt: now,
-        citations: [result.citation], linkedRecords: [result.citation],
+        citations: resultCitations, linkedRecords: resultCitations,
         toolActivities: [{ id: action.confirmationId, toolName: action.toolName, label: 'Approved action completed',
           status: 'completed', summary: result.message, timestamp: now }],
       };
@@ -95,7 +96,9 @@ export async function POST(request: NextRequest) {
       return reply({ success: false, error: 'Invalid chat message payload.' }, 400);
     }
 
-    const usageError = await guardUsage(user.organizationId, UsageType.AI_QUERY);
+    const usageError = await guardUsage(user.organizationId, UsageType.AI_QUERY, 1, {
+      fallbackPlanType: user.organization?.planType,
+    });
     if (usageError) return usageError;
 
     const { messages: rawMessages, conversationId, model, temperature } = parsedChat.data;
@@ -134,7 +137,7 @@ export async function POST(request: NextRequest) {
     try {
       if (conversationId) {
         const existing = await db.conversation.findFirst({
-          where: { id: conversationId, organizationId: user.organizationId },
+          where: { id: conversationId, organizationId: user.organizationId, userId: user.id },
         });
         if (existing?.userId === user.id) {
           const currentMsgs = Array.isArray(existing.messages) ? (existing.messages as unknown as AssistantMessage[]) : [];

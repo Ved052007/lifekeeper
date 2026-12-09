@@ -5,11 +5,13 @@ import { prisma } from '@/lib/db';
 import { supabaseAdmin } from '@/lib/supabase';
 import { removeWorkspaceLocalUpload, writeLocalCapture } from '@/lib/local-storage';
 import { validStorageOrganization, workspaceObjectKey } from '@/lib/storage/object-key';
-import { dispatchCapture, enqueueCapture, type CaptureMode } from './capture-jobs';
+import { dispatchCapture, enqueueCapture, scheduleCaptureDispatch, type CaptureMode } from './capture-jobs';
 import { processingSnapshot, processingTransaction, processingTransition } from './processing-state';
 
 const storingLease = 30 * 60_000;
 const cleanAgainAfter = 60 * 60_000;
+const privateBucketCacheTtl = 60_000;
+let verifiedPrivateBucketUntil = 0;
 export const captureHash = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 export function inboxDocumentId(organizationId: string, bytes: Buffer) {
   return `inbox_${createHash('sha256').update(organizationId).update('\0').update(bytes).digest('hex')}`;
@@ -40,7 +42,7 @@ export async function captureDocument(input: CaptureInput) {
       await prisma.$transaction(async tx => enqueueCapture(tx, {
         id: state.runId!, organizationId, targetId: id, mode,
       }));
-      await dispatchCapture(state.runId, organizationId).catch(() => console.warn('Capture dispatch deferred'));
+      await scheduleCaptureDispatch(state.runId, organizationId);
     }
     return { document: doc, duplicate: true };
   }
@@ -49,8 +51,17 @@ export async function captureDocument(input: CaptureInput) {
 
   if (!validStorageOrganization(organizationId)) throw new CaptureError('Invalid workspace', 400);
   if (supabaseAdmin) {
-    const bucket = await supabaseAdmin.storage.getBucket('documents');
-    if (bucket.error || bucket.data?.public !== false) throw new CaptureError('Documents require a private storage bucket', 503);
+    const cacheValid = process.env.NODE_ENV !== 'test' && Date.now() < verifiedPrivateBucketUntil;
+    if (!cacheValid) {
+      const bucket = await supabaseAdmin.storage.getBucket('documents');
+      if (bucket.error || bucket.data?.public !== false) {
+        verifiedPrivateBucketUntil = 0;
+        throw new CaptureError('Documents require a private storage bucket', 503);
+      }
+      if (process.env.NODE_ENV !== 'test') {
+        verifiedPrivateBucketUntil = Date.now() + privateBucketCacheTtl;
+      }
+    }
   } else if (process.env.NODE_ENV === 'production') {
     throw new CaptureError('Private document storage is not configured', 503);
   }
@@ -72,8 +83,6 @@ export async function captureDocument(input: CaptureInput) {
     }
 
     const document = await processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
-      const reservation = await tx.documentCapture.findFirst({ where: { id: runId, state: 'STORING' }, select: { id: true } });
-      if (!reservation) throw new CaptureError('Upload expired. Retry with the same file.', 503);
       const actor = await tx.user.findFirst({
         where: { id: uploadedById, organizationId, deletedAt: null, organization: { deletedAt: null }, role: { not: 'VIEWER' } },
         select: { id: true },
@@ -86,12 +95,19 @@ export async function captureDocument(input: CaptureInput) {
         uploadDate: new Date(), lastModified: new Date(), processing: processing as Prisma.InputJsonValue,
         content: {}, embeddings: {}, entities: {}, sharing: {}, revisions: {}, analysis: {},
       } });
-      await tx.documentCapture.update({ where: { id: runId, state: 'STORING' }, data: {
-        documentId: doc.id, state: 'QUEUED', dueAt: new Date(),
-      } });
+      try {
+        await tx.documentCapture.update({ where: { id: runId, state: 'STORING' }, data: {
+          documentId: doc.id, state: 'QUEUED', dueAt: new Date(),
+        } });
+      } catch (err) {
+        if ((err as { code?: string } | null)?.code === 'P2025') {
+          throw new CaptureError('Upload expired. Retry with the same file.', 503);
+        }
+        throw err;
+      }
       return doc;
     });
-    await dispatchCapture(runId, organizationId).catch(() => console.warn('Capture dispatch deferred'));
+    await scheduleCaptureDispatch(runId, organizationId);
     return { document, duplicate: false };
   } catch (error) {
     // A lost commit acknowledgement must not delete the object of a committed document.
@@ -134,7 +150,7 @@ export async function requestVaultCapture(targetId: string, organizationId: stri
     await enqueueCapture(tx, { id: queued.runId!, targetId, organizationId, mode: 'vault', sourceHash: source?.sourceHash });
     return queued.runId!;
   });
-  await dispatchCapture(id, organizationId).catch(() => console.warn('Capture dispatch deferred'));
+  await scheduleCaptureDispatch(id, organizationId);
   return id;
 }
 

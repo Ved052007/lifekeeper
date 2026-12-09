@@ -168,7 +168,7 @@ export const CreateReminderInputSchema = z.object({
   subscriptionId: optionalTrimmedString,
   billId: optionalTrimmedString,
   warrantyId: optionalTrimmedString,
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 export type CreateReminderInput = z.infer<typeof CreateReminderInputSchema>;
 
@@ -183,13 +183,18 @@ export const UpdateReminderInputSchema = z.object({
   status: z.enum(['UPCOMING', 'DUE_SOON', 'OVERDUE', 'COMPLETED', 'DISMISSED']).optional(),
   isRecurring: z.boolean().optional(),
   recurrenceRule: RecurrenceRuleEnum.optional(),
-  channels: NotificationChannelsSchema.partial().optional(),
+  channels: z.object({
+    inApp: NotificationChannelsSchema.shape.inApp.removeDefault().optional(),
+    email: NotificationChannelsSchema.shape.email.removeDefault().optional(),
+    push: NotificationChannelsSchema.shape.push.removeDefault().optional(),
+    sms: NotificationChannelsSchema.shape.sms.removeDefault().optional(),
+  }).optional(),
   documentId: optionalTrimmedString,
   assetId: optionalTrimmedString,
   subscriptionId: optionalTrimmedString,
   billId: optionalTrimmedString,
   warrantyId: optionalTrimmedString,
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 export type UpdateReminderInput = z.infer<typeof UpdateReminderInputSchema>;
 

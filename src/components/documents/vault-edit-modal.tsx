@@ -13,6 +13,11 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Edit3, Tag as TagIcon, X, Loader2 } from 'lucide-react'
+import {
+  LIFE_ADMIN_CATEGORIES,
+  resolveUiCategory,
+  resolveUploadCategory,
+} from '@/lib/documents/categories'
 
 interface VaultEditModalProps {
   isOpen: boolean
@@ -21,18 +26,6 @@ interface VaultEditModalProps {
   onSuccess: (updatedDoc: any) => void
 }
 
-const CATEGORIES = [
-  { value: 'INSURANCE', label: 'Insurance' },
-  { value: 'HEALTH_MEDICAL', label: 'Health & Medical' },
-  { value: 'LEGAL_ESTATE', label: 'Legal & Estate' },
-  { value: 'TAXES_FINANCE', label: 'Taxes & Finance' },
-  { value: 'FAMILY_IDENTITY', label: 'Family & Identity' },
-  { value: 'PROPERTY_VEHICLE', label: 'Property & Vehicle' },
-  { value: 'RECEIPTS_WARRANTIES', label: 'Receipts & Warranties' },
-  { value: 'EMPLOYMENT_CAREER', label: 'Employment & Career' },
-  { value: 'OTHER', label: 'General / Other' },
-]
-
 export function VaultEditModal({
   isOpen,
   onClose,
@@ -40,7 +33,9 @@ export function VaultEditModal({
   onSuccess,
 }: VaultEditModalProps) {
   const [name, setName] = useState(document?.name || '')
-  const [category, setCategory] = useState(document?.documentType || 'OTHER')
+  const [category, setCategory] = useState(
+    resolveUiCategory(document?.documentType, document?.tags)
+  )
   const [description, setDescription] = useState(document?.description || '')
   const [tags, setTags] = useState<string[]>(
     Array.isArray(document?.tags) ? [...document.tags] : []
@@ -54,7 +49,7 @@ export function VaultEditModal({
   if (currentDocKey && currentDocKey !== syncedDocKey) {
     setSyncedDocKey(currentDocKey)
     setName(document.name || '')
-    setCategory(document.documentType || 'OTHER')
+    setCategory(resolveUiCategory(document.documentType, document.tags))
     setDescription(document.description || '')
     setTags(Array.isArray(document.tags) ? [...document.tags] : [])
   }
@@ -86,14 +81,15 @@ export function VaultEditModal({
     setError(null)
 
     try {
+      const resolved = resolveUploadCategory(category, tags, true)
       const res = await fetch(`/api/v1/documents/${document.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           name: name.trim(),
-          documentType: category,
+          documentType: resolved.documentType,
           description: description.trim() || null,
-          tags,
+          tags: resolved.tags,
         }),
       })
 
@@ -148,8 +144,8 @@ export function VaultEditModal({
                 onChange={(e) => setCategory(e.target.value)}
                 className="w-full px-3 py-2 bg-warm-white border border-warm-border rounded-lg text-sm text-warm-ink focus:outline-none focus:ring-2 focus:ring-forest/20 focus:border-forest"
               >
-                {CATEGORIES.map((cat) => (
-                  <option key={cat.value} value={cat.value}>
+                {LIFE_ADMIN_CATEGORIES.map((cat) => (
+                  <option key={cat.id} value={cat.id}>
                     {cat.label}
                   </option>
                 ))}

@@ -3,8 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureEnvironment, identityHeader, launch, stop, until } from './phase-zero-local.mjs';
 
-export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack, integrated, emptyVault }) {
-  const variant = emptyVault ? '-empty' : integrated ? '-integrated' : evidencePack ? '-pack' : '';
+export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack, integrated, emptyVault, capacitySurfaces }) {
+  const variant = capacitySurfaces ? `-capacity-${capacitySurfaces[0].name}` : emptyVault ? '-empty' : integrated ? '-integrated' : evidencePack ? '-pack' : '';
   const profile = path.join(output, `chromium-${process.pid}${variant}`);
   const child = launch(executable, ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run',
     '--disable-background-networking', '--disable-extensions', '--remote-debugging-address=127.0.0.1',
@@ -82,6 +82,43 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
     ] });
     await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+    if (capacitySurfaces) {
+      await command('Network.setCacheDisabled', { cacheDisabled: true });
+      await command('Page.addScriptToEvaluateOnNewDocument', { source: `
+        window.phaseSevenLayoutShifts = [];
+        new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) if (!entry.hadRecentInput) window.phaseSevenLayoutShifts.push(entry.value);
+        }).observe({ type: 'layout-shift', buffered: true });
+      ` });
+      const measurements = [];
+      for (const { name, route, marker, expectedImages } of capacitySurfaces) {
+        if (route === '/') {
+          await command('Network.deleteCookies', { name: identityHeader, url: origin });
+        } else {
+          await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+        }
+        for (const width of [390, 1440]) {
+          await command('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: false });
+          await command('Page.navigate', { url: origin + route });
+          await until(`${name} rendered`, () => evaluate(`location.pathname === ${JSON.stringify(route)} && document.readyState === 'complete' &&
+            document.body.innerText.replace(/\\s+/g, ' ').includes(${JSON.stringify(marker)}) &&
+            Array.from(document.images).filter(img => img.src.includes('/images/evolution/')).every(img => img.complete)`));
+          const result = await evaluate(`(() => {
+            const assets = performance.getEntriesByType('resource').filter(entry => new URL(entry.name).origin === location.origin);
+            const editorial = assets.filter(entry => new URL(entry.name).pathname.startsWith('/images/evolution/'));
+            return {
+              transferBytes: assets.reduce((sum, entry) => sum + entry.transferSize, 0),
+              scriptBytes: assets.filter(entry => new URL(entry.name).pathname.endsWith('.js')).reduce((sum, entry) => sum + entry.encodedBodySize, 0),
+              editorial: editorial.map(entry => ({ file: new URL(entry.name).pathname, bytes: entry.encodedBodySize })),
+              layoutShiftsWithoutInput: window.phaseSevenLayoutShifts,
+            };
+          })()`);
+          assert.deepEqual(result.editorial.map(image => image.file).sort(), expectedImages, `${name} editorial resources`);
+          measurements.push({ name, width, ...result });
+        }
+      }
+      return measurements;
+    }
     if (emptyVault) {
       await command('Page.navigate', { url: origin + '/documents' });
       await until('Empty Documents illustration', () => evaluate("Boolean(document.querySelector('img[src$=\"archive-documents.webp\"]')?.naturalWidth)"));

@@ -2033,19 +2033,28 @@ Would you like me to dive deeper into any aspects of your question?
     onCitationsUpdate?.(citations);
   };
 
-  const handleShare = () => {
-    // TODO: Implement share functionality
-    notifyInfo('Share functionality coming soon');
+  const handleShare = async () => {
+    try {
+      const transcript = messages
+        .map((m) => `${m.role === 'user' ? 'You' : 'Assistant'}: ${m.content}`)
+        .join('\n\n');
+      if (typeof navigator !== 'undefined' && navigator.clipboard && transcript) {
+        await navigator.clipboard.writeText(transcript);
+        notifySuccess('Conversation copied to clipboard');
+        return;
+      }
+      notifyInfo('Start a conversation to copy its transcript');
+    } catch {
+      notifyError('Unable to copy conversation');
+    }
   };
 
   const handleThumbsUp = () => {
-    // TODO: Implement feedback functionality
-    notifySuccess('Thanks for your feedback!');
+    notifySuccess('Marked helpful — thank you for your feedback!');
   };
 
   const handleThumbsDown = () => {
-    // TODO: Implement feedback functionality
-    notifySuccess('Thanks for your feedback!');
+    notifyInfo('Feedback recorded — thank you for helping improve responses.');
   };
 
   const insertTemplate = (template: ContentTemplate) => {

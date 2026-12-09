@@ -32,7 +32,7 @@ export const AuditLogBaseSchema = z.object({
     .describe("Previous state of the entity before operation"),
   currentData: z.any().nullable().optional()
     .describe("Current state of the entity after operation"),
-  metadata: z.record(z.any()).optional()
+  metadata: z.record(z.string(), z.any()).optional()
     .describe("Additional context and metadata for the operation"),
   sensitiveFields: z.array(z.string()).optional()
     .describe("List of fields containing sensitive data that should be masked"),
@@ -277,8 +277,8 @@ export const AuditStatsQuerySchema = z.object({
 
 export const AuditStatsResponseSchema = z.object({
   totalLogs: z.number().int().min(0),
-  categoryCounts: z.record(z.nativeEnum(AuditCategory), z.number().int().min(0)),
-  severityCounts: z.record(z.nativeEnum(AuditSeverity), z.number().int().min(0)),
+  categoryCounts: z.partialRecord(z.enum(AuditCategory), z.number().int().min(0)),
+  severityCounts: z.partialRecord(z.enum(AuditSeverity), z.number().int().min(0)),
   recentActivity: z.array(z.object({
     date: z.string(),
     count: z.number().int().min(0)
@@ -306,23 +306,6 @@ export const SecurityViolationSchema = z.object({
     violations: z.array(z.any()).optional()
   }).describe("Additional violation context")
 });
-
-// Export all schemas for use in API routes and stores
-export {
-  AuditLogBaseSchema,
-  ProfileAuditSchema,
-  BillingAuditSchema,
-  DocumentAuditSchema,
-  APIKeyAuditSchema,
-  OpportunityAuditSchema,
-  AIAuditSchema,
-  ComplianceReportAuditSchema,
-  AuditLogQuerySchema,
-  TenantIsolationValidationSchema,
-  AuditStatsQuerySchema,
-  AuditStatsResponseSchema,
-  SecurityViolationSchema
-};
 
 // Type exports for TypeScript interfaces
 export type AuditLogBase = z.infer<typeof AuditLogBaseSchema>;

@@ -5,10 +5,11 @@ import { z } from 'zod'
 import { prisma } from '@/lib/db'
 import { DocumentCreatorService } from '@/lib/documents/document-creator'
 import { DocumentCreationRequest } from '@/types/document-processing'
+import { DocumentType } from '@/types/documents'
 
 const createSchema = z.object({
   name: z.string().min(1).max(255).describe("Document name"),
-  type: z.enum(['PROPOSAL', 'CONTRACT', 'CERTIFICATION', 'COMPLIANCE', 'TEMPLATE', 'OTHER', 'SOLICITATION', 'AMENDMENT', 'CAPABILITY_STATEMENT', 'PAST_PERFORMANCE']).describe("Document type"),
+  type: z.nativeEnum(DocumentType).describe("Document type"),
   content: z.string().default('').describe("Initial document content"),
   organizationId: z.string().min(1).describe("Organization identifier"),
   folderId: z.string().nullable().optional().describe("Folder ID to place the document in (null for root folder)"),
@@ -191,7 +192,8 @@ export async function POST(request: NextRequest) {
     const userOrg = await prisma.user.findFirst({
       where: {
         clerkId: userId,
-        organizationId
+        organizationId,
+        deletedAt: null,
       }
     })
 

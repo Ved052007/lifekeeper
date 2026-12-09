@@ -162,12 +162,31 @@ export class AuditQueryService {
     organizationId?: string
   ) {
     if (!prisma.auditLog?.findMany) {
-      return { totalEvents: 0, byCategory: {}, byEventType: {} };
+      return {
+        totalActions: 0,
+        actionsByCategory: {},
+        actionsByType: {},
+        recentActivity: [],
+        totalEvents: 0,
+        byCategory: {},
+        byEventType: {},
+      };
     }
 
     const logs = await prisma.auditLog.findMany({
       where: buildAuditWhere({ userId, organizationId, startDate, endDate }),
-      select: { category: true, eventType: true },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        createdAt: true,
+        category: true,
+        eventType: true,
+        severity: true,
+        action: true,
+        message: true,
+        resource: true,
+        resourceId: true,
+      },
     });
 
     const byCategory: Record<string, number> = {};
@@ -178,6 +197,10 @@ export class AuditQueryService {
     }
 
     return {
+      totalActions: logs.length,
+      actionsByCategory: byCategory,
+      actionsByType: byEventType,
+      recentActivity: logs.slice(0, 50),
       totalEvents: logs.length,
       byCategory,
       byEventType,

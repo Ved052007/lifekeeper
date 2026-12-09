@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useState, useRef, useCallback } from 'react'
+import React, { useState, useRef } from 'react'
 import {
   Dialog,
   DialogContent,
@@ -23,8 +23,17 @@ import {
   AlertCircle,
   Loader2,
   Tag as TagIcon,
-  Folder as FolderIcon
+  Folder as FolderIcon,
+  Plus,
 } from 'lucide-react'
+import { LIFE_ADMIN_CATEGORIES, resolveUploadCategory } from '@/lib/documents/categories'
+import {
+  ALLOWED_UPLOAD_EXTENSIONS,
+  UPLOAD_CONCURRENCY,
+  fileIdentityKey,
+  runWithConcurrency,
+  validateClientUploadFile,
+} from '@/lib/documents/batch-upload'
 
 export interface FolderOption {
   id: string
@@ -40,20 +49,13 @@ interface VaultUploadDialogProps {
   currentFolderId?: string | null
 }
 
-const CATEGORIES = [
-  { value: 'INSURANCE', label: 'Insurance (Health, Auto, Home, Life)' },
-  { value: 'HEALTH_MEDICAL', label: 'Health & Medical (Records, Rx, Labs)' },
-  { value: 'LEGAL_ESTATE', label: 'Legal & Estate (Wills, Deeds, Contracts)' },
-  { value: 'TAXES_FINANCE', label: 'Taxes & Finance (W2, 1099, Returns)' },
-  { value: 'FAMILY_IDENTITY', label: 'Family & Identity (Passports, IDs, Vital)' },
-  { value: 'PROPERTY_VEHICLE', label: 'Property & Vehicle (Title, Leases)' },
-  { value: 'RECEIPTS_WARRANTIES', label: 'Receipts & Warranties (Electronics, Appliances)' },
-  { value: 'EMPLOYMENT_CAREER', label: 'Employment & Career (Offers, Resumes)' },
-  { value: 'OTHER', label: 'General / Other' },
-]
-
-const MAX_FILE_SIZE = 50 * 1024 * 1024 // 50MB
-const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.docx', '.xlsx', '.txt', '.csv']
+interface QueuedVaultFile {
+  id: string
+  file: File
+  status: 'pending' | 'uploading' | 'success' | 'error'
+  progress: number
+  error?: string
+}
 
 export function VaultUploadDialog({
   isOpen,
@@ -62,54 +64,64 @@ export function VaultUploadDialog({
   folders = [],
   currentFolderId = null,
 }: VaultUploadDialogProps) {
-  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [queuedFiles, setQueuedFiles] = useState<QueuedVaultFile[]>([])
   const [category, setCategory] = useState<string>('INSURANCE')
   const [folderId, setFolderId] = useState<string>(currentFolderId || '')
   const [tagInput, setTagInput] = useState('')
   const [tags, setTags] = useState<string[]>([])
   const [isDragging, setIsDragging] = useState(false)
-  const [uploadState, setUploadState] = useState<'idle' | 'uploading' | 'processing' | 'success' | 'error'>('idle')
-  const [progress, setProgress] = useState(0)
+  const [uploadState, setUploadState] = useState<'idle' | 'uploading' | 'success' | 'error'>('idle')
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const resetForm = () => {
-    setSelectedFile(null)
+    setQueuedFiles([])
     setCategory('INSURANCE')
     setFolderId(currentFolderId || '')
     setTags([])
     setTagInput('')
     setUploadState('idle')
-    setProgress(0)
     setErrorMessage(null)
   }
 
   const handleClose = () => {
-    if (uploadState === 'uploading' || uploadState === 'processing') return
+    if (uploadState === 'uploading') return
     resetForm()
     onClose()
   }
 
-  const validateFile = (file: File): string | null => {
-    if (file.size > MAX_FILE_SIZE) {
-      return `File size (${(file.size / (1024 * 1024)).toFixed(1)}MB) exceeds the 50MB limit.`
-    }
-    const ext = '.' + file.name.split('.').pop()?.toLowerCase()
-    if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      return `File type ${ext} is not supported. Please upload PDF, JPG, PNG, DOCX, XLSX, CSV, or TXT.`
-    }
-    return null
-  }
+  const addSelectedFiles = (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList)
+    if (incoming.length === 0) return
 
-  const onFileSelected = (file: File) => {
-    const error = validateFile(file)
-    if (error) {
-      setErrorMessage(error)
-      setSelectedFile(null)
-      return
+    const existingKeys = new Set(queuedFiles.map((item) => fileIdentityKey(item.file)))
+    const nextValid: QueuedVaultFile[] = []
+    let firstError: string | null = null
+
+    for (const file of incoming) {
+      const error = validateClientUploadFile(file)
+      if (error) {
+        if (!firstError) firstError = error
+        continue
+      }
+      const key = fileIdentityKey(file)
+      if (existingKeys.has(key)) continue
+      existingKeys.add(key)
+      nextValid.push({
+        id: `${key}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        status: 'pending',
+        progress: 0,
+      })
     }
-    setErrorMessage(null)
-    setSelectedFile(file)
+
+    if (nextValid.length > 0) {
+      setQueuedFiles((prev) => [...prev, ...nextValid])
+      if (uploadState === 'error') {
+        setUploadState('idle')
+      }
+    }
+    setErrorMessage(firstError)
   }
 
   const handleDragOver = (e: React.DragEvent) => {
@@ -129,8 +141,12 @@ export function VaultUploadDialog({
     e.stopPropagation()
     setIsDragging(false)
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onFileSelected(e.dataTransfer.files[0])
+      addSelectedFiles(e.dataTransfer.files)
     }
+  }
+
+  const removeQueuedFile = (id: string) => {
+    setQueuedFiles((prev) => prev.filter((item) => item.id !== id))
   }
 
   const handleAddTag = () => {
@@ -152,76 +168,127 @@ export function VaultUploadDialog({
     }
   }
 
-  const handleUpload = async () => {
-    if (!selectedFile) return
-
-    setUploadState('uploading')
-    setProgress(5)
-    setErrorMessage(null)
-
-    try {
+  const uploadSingleWithXhr = (
+    item: QueuedVaultFile,
+    resolvedCategory: { documentType: string; tags: string[] }
+  ): Promise<any> =>
+    new Promise((resolve, reject) => {
       const formData = new FormData()
-      formData.append('file', selectedFile)
-      formData.append('documentType', category)
+      formData.append('file', item.file)
+      formData.append('documentType', resolvedCategory.documentType)
       if (folderId && folderId !== 'root') {
         formData.append('folderId', folderId)
       }
-      if (tags.length > 0) {
-        formData.append('tags', JSON.stringify(tags))
+      if (resolvedCategory.tags.length > 0) {
+        formData.append('tags', JSON.stringify(resolvedCategory.tags))
       }
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest()
+      const xhr = new XMLHttpRequest()
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable) {
+          const pct = Math.max(5, Math.min(95, Math.round((event.loaded / event.total) * 95)))
+          setQueuedFiles((prev) =>
+            prev.map((entry) => (entry.id === item.id ? { ...entry, progress: pct } : entry))
+          )
+        }
+      }
 
-        xhr.upload.onprogress = (event) => {
-          if (event.lengthComputable) {
-            const percentComplete = Math.round((event.loaded / event.total) * 90)
-            setProgress(Math.max(5, Math.min(90, percentComplete)))
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const result = JSON.parse(xhr.responseText)
+            resolve(result.document || result)
+          } catch {
+            reject(new Error('Invalid response from upload server'))
+          }
+        } else {
+          try {
+            const errorData = JSON.parse(xhr.responseText)
+            reject(new Error(errorData.error || errorData.details || `Upload failed with status ${xhr.status}`))
+          } catch {
+            reject(new Error(`Upload failed with status ${xhr.status}`))
           }
         }
+      }
 
-        xhr.onload = () => {
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              const result = JSON.parse(xhr.responseText)
-              setUploadState('processing')
-              setProgress(95)
+      xhr.onerror = () => {
+        reject(new Error('Network error during file upload'))
+      }
 
-              setTimeout(() => {
-                setUploadState('success')
-                setProgress(100)
-                setTimeout(() => {
-                  onUploadSuccess(result.document || result)
-                  handleClose()
-                  resolve()
-                }, 600)
-              }, 400)
-            } catch {
-              reject(new Error('Invalid response from upload server'))
-            }
-          } else {
-            try {
-              const errorData = JSON.parse(xhr.responseText)
-              reject(new Error(errorData.error || errorData.details || `Upload failed with status ${xhr.status}`))
-            } catch {
-              reject(new Error(`Upload failed with status ${xhr.status}`))
-            }
-          }
-        }
+      xhr.open('POST', '/api/v1/documents/upload')
+      xhr.send(formData)
+    })
 
-        xhr.onerror = () => {
-          reject(new Error('Network error during file upload'))
-        }
+  const pendingItems = queuedFiles.filter((item) => item.status !== 'success')
 
-        xhr.open('POST', '/api/v1/documents/upload')
-        xhr.send(formData)
-      })
-    } catch (err: any) {
-      console.error('Upload error:', err)
-      setUploadState('error')
-      setErrorMessage(err.message || 'Failed to upload document. Please try again.')
+  const handleUpload = async () => {
+    if (pendingItems.length === 0) return
+
+    setUploadState('uploading')
+    setErrorMessage(null)
+
+    const resolved = resolveUploadCategory(category, tags)
+    let firstUploaded: any = null
+    let uploadedCount = 0
+    let failedCount = 0
+    let firstError = ''
+
+    await runWithConcurrency(pendingItems, UPLOAD_CONCURRENCY, async (item) => {
+      setQueuedFiles((prev) =>
+        prev.map((entry) =>
+          entry.id === item.id ? { ...entry, status: 'uploading', progress: 5, error: undefined } : entry
+        )
+      )
+
+      try {
+        const doc = await uploadSingleWithXhr(item, resolved)
+        uploadedCount += 1
+        if (!firstUploaded) firstUploaded = doc
+        setQueuedFiles((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id ? { ...entry, status: 'success', progress: 100, error: undefined } : entry
+          )
+        )
+      } catch (err: any) {
+        failedCount += 1
+        const msg = err?.message || 'Failed to upload document.'
+        if (!firstError) firstError = msg
+        setQueuedFiles((prev) =>
+          prev.map((entry) =>
+            entry.id === item.id ? { ...entry, status: 'error', progress: 0, error: msg } : entry
+          )
+        )
+      }
+    })
+
+    if (uploadedCount > 0) {
+      onUploadSuccess(firstUploaded)
     }
+
+    if (failedCount === 0) {
+      setUploadState('success')
+      setTimeout(() => {
+        resetForm()
+        onClose()
+      }, 150)
+      return
+    }
+
+    setUploadState('error')
+    setErrorMessage(
+      uploadedCount > 0
+        ? `${uploadedCount} uploaded, ${failedCount} failed (${firstError}). Click Retry Upload to retry failed files.`
+        : firstError || 'Failed to upload document. Please try again.'
+    )
   }
+
+  const totalProgress =
+    queuedFiles.length === 0
+      ? 0
+      : Math.round(
+          queuedFiles.reduce((sum, item) => sum + (item.status === 'success' ? 100 : item.progress), 0) /
+            queuedFiles.length
+        )
 
   const formatFileSize = (bytes: number) => {
     if (bytes < 1024) return `${bytes} B`
@@ -231,25 +298,40 @@ export function VaultUploadDialog({
 
   const getFileIcon = (fileName: string) => {
     const ext = fileName.split('.').pop()?.toLowerCase()
-    if (ext === 'pdf') return <FileText className="h-8 w-8 text-rose-600" />
-    if (['jpg', 'jpeg', 'png'].includes(ext || '')) return <FileImage className="h-8 w-8 text-forest" />
-    if (['xlsx', 'csv'].includes(ext || '')) return <FileSpreadsheet className="h-8 w-8 text-emerald-600" />
-    return <File className="h-8 w-8 text-warm-ink/60" />
+    if (ext === 'pdf') return <FileText className="h-6 w-6 text-rose-600 shrink-0" />
+    if (['jpg', 'jpeg', 'png'].includes(ext || '')) return <FileImage className="h-6 w-6 text-forest shrink-0" />
+    if (['xlsx', 'csv'].includes(ext || '')) return <FileSpreadsheet className="h-6 w-6 text-emerald-600 shrink-0" />
+    return <File className="h-6 w-6 text-warm-ink/60 shrink-0" />
   }
 
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
-      <DialogContent className="sm:max-w-[560px] bg-warm-white border-warm-border p-6 shadow-xl rounded-2xl">
+      <DialogContent className="sm:max-w-[580px] max-h-[90dvh] overflow-y-auto bg-warm-white border-warm-border p-6 rounded-2xl shadow-xl">
         <DialogHeader>
           <DialogTitle className="font-serif text-2xl text-warm-ink">Upload to Vault</DialogTitle>
           <DialogDescription className="text-sm text-warm-ink/70">
-            Securely upload personal, financial, medical, or estate documents. Files are stored in your encrypted private vault.
+            Securely upload single or multiple personal, financial, medical, or miscellaneous documents.
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 py-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            aria-label="Document files"
+            className="hidden"
+            accept={ALLOWED_UPLOAD_EXTENSIONS.join(',')}
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                addSelectedFiles(e.target.files)
+              }
+              e.target.value = ''
+            }}
+          />
+
           {/* File Dropzone */}
-          {!selectedFile ? (
+          {queuedFiles.length === 0 ? (
             <div
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
@@ -260,50 +342,98 @@ export function VaultUploadDialog({
                   : 'border-warm-border hover:border-forest/50 hover:bg-sage/10 bg-warm-light/40'
               }`}
             >
-              <input
-                ref={fileInputRef}
-                type="file"
-                aria-label="Document file"
-                className="hidden"
-                accept={ALLOWED_EXTENSIONS.join(',')}
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    onFileSelected(e.target.files[0])
-                  }
-                }}
-              />
               <div className="flex flex-col items-center justify-center space-y-3">
                 <div className="w-12 h-12 rounded-full bg-sage/50 flex items-center justify-center text-forest">
                   <UploadCloud className="h-6 w-6" />
                 </div>
                 <div>
-                  <Button type="button" variant="outline" onClick={() => fileInputRef.current?.click()}>Choose a document file</Button>
-                  <p className="mt-2 text-sm text-warm-ink">Or drag a document here</p>
+                  <Button type="button" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                    Choose document files
+                  </Button>
+                  <p className="mt-2 text-sm text-warm-ink">Or drag one or multiple files here</p>
                   <p className="text-xs text-warm-ink/60 mt-1">
-                    PDF, JPG, PNG, DOCX, XLSX, CSV, TXT up to 50MB
+                    PDF, JPG, PNG, DOCX, XLSX, CSV, TXT up to 50MB each
                   </p>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="border border-warm-border bg-warm-light/40 rounded-xl p-4 flex items-center justify-between">
-              <div className="flex items-center space-x-3 overflow-hidden">
-                {getFileIcon(selectedFile.name)}
-                <div className="truncate">
-                  <p className="text-sm font-medium text-warm-ink truncate">{selectedFile.name}</p>
-                  <p className="text-xs text-warm-ink/60">{formatFileSize(selectedFile.size)}</p>
-                </div>
+            <div
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              className={`border rounded-xl p-3 space-y-2 ${
+                isDragging ? 'border-forest bg-sage/20' : 'border-warm-border bg-warm-light/40'
+              }`}
+            >
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-medium text-warm-ink">
+                  {queuedFiles.length} {queuedFiles.length === 1 ? 'file' : 'files'} selected
+                </span>
+                {uploadState !== 'uploading' && uploadState !== 'success' && (
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-7 px-2 text-xs text-forest gap-1"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add more
+                    </Button>
+                    {queuedFiles.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setQueuedFiles([])}
+                        className="h-7 px-2 text-xs text-warm-ink/60"
+                      >
+                        Clear
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
-              {uploadState === 'idle' && (
-                <button
-                  type="button"
-                  onClick={() => setSelectedFile(null)}
-                  aria-label="Remove selected file"
-                  className="p-1.5 rounded-lg text-warm-ink/60 hover:text-warm-ink hover:bg-warm-border/40 transition-colors"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              )}
+
+              <div className="max-h-48 overflow-y-auto space-y-2">
+                {queuedFiles.map((item) => (
+                  <div
+                    key={item.id}
+                    className="border border-warm-border bg-warm-white rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center space-x-2.5 overflow-hidden">
+                      {item.status === 'success' ? (
+                        <CheckCircle2 className="h-5 w-5 text-emerald-600 shrink-0" />
+                      ) : item.status === 'error' ? (
+                        <AlertCircle className="h-5 w-5 text-rose-600 shrink-0" />
+                      ) : item.status === 'uploading' ? (
+                        <Loader2 className="h-5 w-5 animate-spin text-forest shrink-0" />
+                      ) : (
+                        getFileIcon(item.file.name)
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-warm-ink truncate">{item.file.name}</p>
+                        <p className="text-[11px] text-warm-ink/60 truncate">
+                          {formatFileSize(item.file.size)}
+                          {item.status === 'uploading' ? ` · ${item.progress}%` : ''}
+                          {item.error ? ` · ${item.error}` : ''}
+                        </p>
+                      </div>
+                    </div>
+                    {uploadState !== 'uploading' && item.status !== 'success' && (
+                      <button
+                        type="button"
+                        onClick={() => removeQueuedFile(item.id)}
+                        aria-label={`Remove ${item.file.name}`}
+                        className="p-1 rounded-lg text-warm-ink/60 hover:text-warm-ink hover:bg-warm-border/40 transition-colors shrink-0"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -318,9 +448,8 @@ export function VaultUploadDialog({
           )}
 
           {/* Form Fields: Category, Folder, Tags */}
-          {selectedFile && uploadState === 'idle' && (
+          {queuedFiles.length > 0 && uploadState !== 'uploading' && uploadState !== 'success' && (
             <div className="space-y-4 pt-1">
-              {/* Category */}
               <div>
                 <label className="block text-xs font-medium text-warm-ink/80 mb-1.5">
                   Category Classification
@@ -330,15 +459,14 @@ export function VaultUploadDialog({
                   onChange={(e) => setCategory(e.target.value)}
                   className="w-full px-3 py-2 bg-warm-white border border-warm-border rounded-lg text-sm text-warm-ink focus:outline-none focus:ring-2 focus:ring-forest/20 focus:border-forest"
                 >
-                  {CATEGORIES.map((cat) => (
-                    <option key={cat.value} value={cat.value}>
-                      {cat.label}
+                  {LIFE_ADMIN_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.selectLabel}
                     </option>
                   ))}
                 </select>
               </div>
 
-              {/* Folder */}
               <div>
                 <label className="block text-xs font-medium text-warm-ink/80 mb-1.5 flex items-center space-x-1.5">
                   <FolderIcon className="h-3.5 w-3.5 text-forest" />
@@ -358,7 +486,6 @@ export function VaultUploadDialog({
                 </select>
               </div>
 
-              {/* Tags */}
               <div>
                 <label className="block text-xs font-medium text-warm-ink/80 mb-1.5 flex items-center space-x-1.5">
                   <TagIcon className="h-3.5 w-3.5 text-terracotta" />
@@ -415,13 +542,7 @@ export function VaultUploadDialog({
                   {uploadState === 'uploading' && (
                     <>
                       <Loader2 className="h-3.5 w-3.5 animate-spin text-forest" />
-                      <span>Uploading to encrypted vault...</span>
-                    </>
-                  )}
-                  {uploadState === 'processing' && (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-terracotta" />
-                      <span>Indexing document content & metadata...</span>
+                      <span>Uploading {pendingItems.length > 1 ? `${pendingItems.length} files` : 'to encrypted vault'}...</span>
                     </>
                   )}
                   {uploadState === 'success' && (
@@ -437,7 +558,7 @@ export function VaultUploadDialog({
                     </>
                   )}
                 </span>
-                <span className="font-mono">{progress}%</span>
+                <span className="font-mono">{totalProgress}%</span>
               </div>
               <div className="w-full bg-warm-border/50 h-2 rounded-full overflow-hidden">
                 <div
@@ -448,7 +569,7 @@ export function VaultUploadDialog({
                       ? 'bg-emerald-600'
                       : 'bg-forest'
                   }`}
-                  style={{ width: `${progress}%` }}
+                  style={{ width: `${totalProgress}%` }}
                 />
               </div>
             </div>
@@ -460,7 +581,7 @@ export function VaultUploadDialog({
             type="button"
             variant="ghost"
             onClick={handleClose}
-            disabled={uploadState === 'uploading' || uploadState === 'processing'}
+            disabled={uploadState === 'uploading'}
             className="text-warm-ink/70 hover:text-warm-ink"
           >
             Cancel
@@ -471,6 +592,7 @@ export function VaultUploadDialog({
               type="button"
               variant="default"
               onClick={handleUpload}
+              disabled={pendingItems.length === 0}
               className="bg-forest text-warm-white hover:bg-forest/90"
             >
               Retry Upload
@@ -480,7 +602,7 @@ export function VaultUploadDialog({
               type="button"
               variant="default"
               onClick={handleUpload}
-              disabled={!selectedFile || uploadState === 'uploading' || uploadState === 'processing' || uploadState === 'success'}
+              disabled={pendingItems.length === 0 || uploadState === 'uploading' || uploadState === 'success'}
               className="bg-forest text-warm-white hover:bg-forest/90 px-5"
             >
               {uploadState === 'uploading' ? (
@@ -488,13 +610,10 @@ export function VaultUploadDialog({
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                   Uploading...
                 </>
-              ) : uploadState === 'processing' ? (
-                <>
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Processing...
-                </>
               ) : uploadState === 'success' ? (
                 'Saved'
+              ) : pendingItems.length > 1 ? (
+                `Upload ${pendingItems.length} Files`
               ) : (
                 'Upload to Vault'
               )}

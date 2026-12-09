@@ -114,8 +114,8 @@ export function validateNAICSCodes(codes: unknown): z.infer<typeof NAICSCodeSche
     return arraySchema.parse(codes)
   } catch (error) {
     if (error instanceof z.ZodError) {
-      console.error('[NAICS Validation] Invalid data structure:', error.errors)
-      error.errors.forEach(err => {
+      console.error('[NAICS Validation] Invalid data structure:', error.issues)
+      error.issues.forEach(err => {
         console.error(`  - ${err.path.join('.')}: ${err.message}`)
       })
     }
@@ -129,7 +129,7 @@ export function validateNAICSCode(code: unknown): z.infer<typeof NAICSCodeSchema
     return NAICSCodeSchema.parse(code)
   } catch (error) {
     if (error instanceof z.ZodError) {
-      console.error('[NAICS Validation] Invalid code structure:', error.errors)
+      console.error('[NAICS Validation] Invalid code structure:', error.issues)
     }
     throw error
   }

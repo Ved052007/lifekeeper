@@ -110,7 +110,7 @@ export async function GET(request: NextRequest) {
 const updateConfigSchema = z.object({
   organizationId: z.string().min(1),
   category: z.enum(['rateLimiting', 'caching', 'billing', 'fileUpload', 'ai', 'features']),
-  settings: z.record(z.any())
+  settings: z.record(z.string(), z.any())
 });
 
 /**
@@ -191,7 +191,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json(
         { 
           error: 'Invalid request data',
-          details: validation.error.errors
+          details: validation.error.issues
         },
         { status: 400 }
       );

@@ -62,6 +62,14 @@ export function FileViewerModal({ open, onOpenChange, onCloseAutoFocus, document
   const [error, setError] = useState<string | null>(null)
   const [imageZoom, setImageZoom] = useState(1.0)
   const [useIframeFallback, setUseIframeFallback] = useState(false)
+  const [prevDocId, setPrevDocId] = useState<string | undefined>(document?.id)
+
+  if (document?.id !== prevDocId) {
+    setPrevDocId(document?.id)
+    setError(null)
+    setImageZoom(1.0)
+    setUseIframeFallback(false)
+  }
 
   const documentType = useMemo(() => {
     if (!document) return 'file'
@@ -279,6 +287,7 @@ export function FileViewerModal({ open, onOpenChange, onCloseAutoFocus, document
                   fileName={document.name}
                   onDownload={handleDownload}
                   onOpenExternal={handleOpenExternal}
+                  onFallbackToNative={() => setUseIframeFallback(true)}
                 />
               </div>
             ) : (

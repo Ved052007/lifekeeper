@@ -17,8 +17,12 @@ import {
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { formatRecordCurrency, type RecordTargetType } from '@/lib/records/schemas'
+import {
+  EMPTY_RECORDS_SUMMARY,
+  useInvalidateRecordsSummary,
+  useRecordsSummary,
+} from '@/lib/queries/records-summary'
 import { AssetsPanel } from './assets-panel'
-import type { RecordsSummaryData } from './types'
 
 function RecordsPanelLoading() {
   return <p role="status" className="rounded-lg border border-border bg-card p-5 text-sm text-muted-foreground">Loading records panel…</p>
@@ -40,34 +44,6 @@ const TAB_TO_RECORD_TYPE: Record<RecordsTab, RecordTargetType> = {
   dates: 'IMPORTANT_DATE',
 }
 
-const EMPTY_SUMMARY: RecordsSummaryData = {
-  authenticated: false,
-  counts: {
-    subscriptions: 0,
-    activeSubscriptions: 0,
-    bills: 0,
-    unpaidBills: 0,
-    warranties: 0,
-    expiringWarranties: 0,
-    assets: 0,
-    importantDates: 0,
-    upcomingImportantDates: 0,
-  },
-  metrics: {
-    monthlySubscriptionSpend: 0,
-    unpaidBillsTotal: 0,
-    totalAssetValue: 0,
-  },
-  vaultDocuments: [],
-  approvedDocuments: [],
-  linkOptions: {
-    subscriptions: [],
-    bills: [],
-    warranties: [],
-    assets: [],
-  },
-}
-
 const VALID_TABS: RecordsTab[] = ['assets', 'warranties', 'bills', 'subscriptions', 'dates']
 
 export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode }) {
@@ -78,33 +54,12 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
   const tabParam = (searchParams.get('tab') || 'assets') as RecordsTab
   const activeTab: RecordsTab = VALID_TABS.includes(tabParam) ? tabParam : 'assets'
 
-  const [summary, setSummary] = React.useState<RecordsSummaryData>(EMPTY_SUMMARY)
-  const [summaryUnavailable, setSummaryUnavailable] = React.useState(false)
+  const summaryQuery = useRecordsSummary()
+  const invalidateSummary = useInvalidateRecordsSummary()
+  const summary = summaryQuery.data ?? EMPTY_RECORDS_SUMMARY
+  const summaryUnavailable = Boolean(isLoaded && userId && summaryQuery.isError)
   const [convertOpen, setConvertOpen] = React.useState(false)
-  const [refreshTick, setRefreshTick] = React.useState(0)
-
-  React.useEffect(() => {
-    if (!isLoaded || !userId) return
-    let cancelled = false
-    const run = async () => {
-      try {
-        const res = await fetch('/api/v1/records/summary')
-        if (!res.ok) throw new Error('Records summary unavailable')
-        const data = await res.json()
-        if (!data?.success) throw new Error('Records summary unavailable')
-        if (!cancelled) {
-          setSummary(data)
-          setSummaryUnavailable(false)
-        }
-      } catch {
-        if (!cancelled) setSummaryUnavailable(true)
-      }
-    }
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [refreshTick, isLoaded, userId])
+  const [convertTick, setConvertTick] = React.useState(0)
 
   const handleTabChange = (next: string) => {
     const t = next as RecordsTab
@@ -112,7 +67,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
   }
 
   const triggerRefresh = () => {
-    setRefreshTick((n) => n + 1)
+    invalidateSummary()
   }
 
   return (
@@ -152,7 +107,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
       {summaryUnavailable ? (
         <div role="alert" className="flex items-center gap-3 text-sm">
           Records summary is unavailable.
-          <Button variant="outline" size="sm" onClick={triggerRefresh}>Retry</Button>
+          <Button variant="outline" size="sm" onClick={() => void summaryQuery.refetch()}>Retry</Button>
         </div>
       ) : (
         <dl className="archive-ledger grid-cols-2 sm:grid-cols-3 xl:grid-cols-5">
@@ -194,7 +149,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
         <TabsContent value="assets">
           <AssetsPanel
             recordId={recordId}
-            key={`assets-${refreshTick}`}
+            key={`assets-${convertTick}`}
             vaultDocuments={summary.vaultDocuments}
             warrantyOptions={summary.linkOptions.warranties}
             onChanged={triggerRefresh}
@@ -204,7 +159,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
         <TabsContent value="warranties">
           <WarrantiesPanel
             recordId={recordId}
-            key={`warranties-${refreshTick}`}
+            key={`warranties-${convertTick}`}
             vaultDocuments={summary.vaultDocuments}
             onChanged={triggerRefresh}
           />
@@ -213,7 +168,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
         <TabsContent value="bills">
           <BillsPanel
             recordId={recordId}
-            key={`bills-${refreshTick}`}
+            key={`bills-${convertTick}`}
             vaultDocuments={summary.vaultDocuments}
             onChanged={triggerRefresh}
           />
@@ -222,7 +177,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
         <TabsContent value="subscriptions">
           <SubscriptionsPanel
             recordId={recordId}
-            key={`subs-${refreshTick}`}
+            key={`subs-${convertTick}`}
             vaultDocuments={summary.vaultDocuments}
             onChanged={triggerRefresh}
           />
@@ -230,7 +185,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
 
         <TabsContent value="dates">
           <ImportantDatesPanel
-            key={`dates-${refreshTick}`}
+            key={`dates-${convertTick}`}
             vaultDocuments={summary.vaultDocuments}
             linkOptions={summary.linkOptions}
             onChanged={triggerRefresh}
@@ -247,6 +202,7 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
         defaultRecordType={TAB_TO_RECORD_TYPE[activeTab]}
         onConverted={() => {
           triggerRefresh()
+          setConvertTick((n) => n + 1)
         }}
       />}
     </div>

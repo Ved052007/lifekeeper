@@ -1,16 +1,15 @@
 import { zodResolver } from "@hookform/resolvers/zod"
-import { useForm, UseFormProps, UseFormReturn } from "react-hook-form"
+import { useForm, type FieldValues, type UseFormProps, type UseFormReturn } from "react-hook-form"
 import { z } from "zod"
-import { useEffect } from "react"
 
-export function useZodForm<TSchema extends z.ZodType>(
-  props: Omit<UseFormProps<TSchema["_input"]>, "resolver"> & {
-    schema: TSchema
+export function useZodForm<Input extends FieldValues, Output extends FieldValues>(
+  { schema, ...props }: Omit<UseFormProps<Input, unknown, Output>, "resolver"> & {
+    schema: z.ZodType<Output, Input>
   }
-): UseFormReturn<TSchema["_input"]> {
-  const form = useForm<TSchema["_input"]>({
+): UseFormReturn<Input, unknown, Output> {
+  const form = useForm<Input, unknown, Output>({
     ...props,
-    resolver: zodResolver(props.schema),
+    resolver: zodResolver(schema),
     mode: "onBlur", // Validate when field loses focus
     reValidateMode: "onBlur", // Re-validate on blur after first validation
     shouldFocusError: true,
@@ -75,7 +74,7 @@ export function validateField<TSchema extends z.ZodType>(
     return { success: true }
   } catch (error) {
     if (error instanceof z.ZodError) {
-      return { error: error.errors[0]?.message }
+      return { error: error.issues[0]?.message }
     }
     return {}
   }

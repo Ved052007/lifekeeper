@@ -5,6 +5,9 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import type { Route } from 'next';
 import { useAuth } from '@clerk/nextjs';
+import { useQueryClient } from '@tanstack/react-query';
+import { DASHBOARD_OVERVIEW_QUERY_KEY } from '@/lib/queries/dashboard-overview';
+import { RECORDS_SUMMARY_QUERY_KEY } from '@/lib/queries/records-summary';
 import {
   Sparkles,
   CreditCard,
@@ -78,12 +81,105 @@ const SUGGESTED_PROMPTS = [
   },
 ];
 
+function renderInlineMarkdown(text: string): React.ReactNode[] {
+  const tokenRegex = /(\*\*[^*]+\*\*|\[[^\]]+\]\(\/[^)\s]+\))/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let keyIdx = 0;
+
+  while ((match = tokenRegex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(text.slice(lastIndex, match.index));
+    }
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      parts.push(
+        <strong key={`b_${keyIdx++}`} className="font-semibold">
+          {token.slice(2, -2)}
+        </strong>
+      );
+    } else if (token.startsWith('[')) {
+      const linkMatch = token.match(/^\[([^\]]+)\]\((\/[^)\s]+)\)$/);
+      if (linkMatch) {
+        parts.push(
+          <Link
+            key={`l_${keyIdx++}`}
+            href={linkMatch[2] as Route}
+            className="underline decoration-forest/40 hover:text-forest font-medium"
+          >
+            {linkMatch[1]}
+          </Link>
+        );
+      } else {
+        parts.push(token);
+      }
+    }
+    lastIndex = match.index + token.length;
+  }
+
+  if (lastIndex < text.length) {
+    parts.push(text.slice(lastIndex));
+  }
+  return parts;
+}
+
+function renderMessageContent(text: string): React.ReactNode {
+  const lines = text.split(/\r?\n/);
+  const blocks: React.ReactNode[] = [];
+  let listItems: React.ReactNode[] = [];
+  let keyCounter = 0;
+
+  const flushList = () => {
+    if (listItems.length > 0) {
+      blocks.push(
+        <ul key={`ul_${keyCounter++}`} className="list-disc pl-5 space-y-1 my-1.5">
+          {listItems}
+        </ul>
+      );
+      listItems = [];
+    }
+  };
+
+  for (const line of lines) {
+    const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
+    const headingMatch = line.match(/^\s{0,3}#{1,4}\s+(.*)$/);
+    if (bulletMatch) {
+      listItems.push(
+        <li key={`li_${keyCounter++}`}>{renderInlineMarkdown(bulletMatch[1])}</li>
+      );
+    } else if (headingMatch) {
+      flushList();
+      blocks.push(
+        <div key={`h_${keyCounter++}`} className="font-semibold text-foreground mt-2 mb-1">
+          {renderInlineMarkdown(headingMatch[1])}
+        </div>
+      );
+    } else {
+      flushList();
+      if (line.trim() === '') {
+        blocks.push(<div key={`sp_${keyCounter++}`} className="h-2" />);
+      } else {
+        blocks.push(
+          <p key={`p_${keyCounter++}`} className="leading-relaxed">
+            {renderInlineMarkdown(line)}
+          </p>
+        );
+      }
+    }
+  }
+  flushList();
+
+  return <div className="space-y-1">{blocks}</div>;
+}
+
 export function LifekeeperAssistant({
   initialDocumentId: _initialDocumentId,
   initialPrompt,
   organizationId: _organizationId,
 }: LifekeeperAssistantProps) {
   const { isLoaded, userId } = useAuth();
+  const queryClient = useQueryClient();
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
@@ -237,7 +333,12 @@ export function LifekeeperAssistant({
       if (res.ok) {
         const data = await res.json();
         if (data.conversation && Array.isArray(data.conversation.messages)) {
-          setMessages(data.conversation.messages);
+          setMessages(
+            data.conversation.messages.map((m: AssistantMessage, idx: number) => ({
+              ...m,
+              id: m.id || `hist_${id}_${idx}`,
+            }))
+          );
           setCurrentConversationId(id);
         }
       }
@@ -298,6 +399,8 @@ export function LifekeeperAssistant({
             ? { ...m, pendingConfirmation: { ...m.pendingConfirmation, status: 'confirmed' as const } } : m);
           return updated.some(m => m.id === data.message.id) ? updated : updated.concat(data.message);
         });
+        void queryClient.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY });
+        void queryClient.invalidateQueries({ queryKey: RECORDS_SUMMARY_QUERY_KEY });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Action execution failed';
@@ -492,9 +595,9 @@ export function LifekeeperAssistant({
           ) : (
             /* Messages List */
             <div className="max-w-3xl mx-auto space-y-6">
-              {messages.map(msg => (
+              {messages.map((msg, msgIdx) => (
                 <div
-                  key={msg.id}
+                  key={msg.id ? `${msg.id}-${msgIdx}` : `msg-${msgIdx}`}
                   className={`flex flex-col ${msg.role === 'user' ? 'items-end' : 'items-start'}`}
                 >
                   {/* Sender Label */}
@@ -518,14 +621,20 @@ export function LifekeeperAssistant({
                     }`}
                   >
                     {/* Message Body */}
-                    <div className="whitespace-pre-wrap">{msg.content}</div>
+                    <div className="text-sm leading-relaxed">
+                      {msg.role === 'assistant' ? (
+                        renderMessageContent(msg.content)
+                      ) : (
+                        <div className="whitespace-pre-wrap">{msg.content}</div>
+                      )}
+                    </div>
 
                     {/* Tool Activity Indicators */}
                     {msg.toolActivities && msg.toolActivities.length > 0 && (
                       <div className="pt-2 border-t border-border/60 flex flex-wrap gap-1.5">
-                        {msg.toolActivities.map(act => (
+                        {msg.toolActivities.map((act, actIdx) => (
                           <div
-                            key={act.id}
+                            key={act.id ? `${act.id}-${actIdx}` : `act-${actIdx}`}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-muted/80 text-muted-foreground border border-border/50"
                           >
                             <CheckCircle2 className="w-3 h-3 text-forest" />
@@ -624,6 +733,20 @@ export function LifekeeperAssistant({
                         <p className="text-xs text-muted-foreground">
                           {msg.pendingConfirmation.description}
                         </p>
+
+                        {msg.pendingConfirmation.toolName === 'create_reminders_batch' &&
+                          Array.isArray(msg.pendingConfirmation.payload?.reminders) && (
+                            <ul className="max-h-40 overflow-y-auto space-y-1 rounded-md border border-border/70 bg-background/70 p-2 text-[11px] text-foreground">
+                              {(msg.pendingConfirmation.payload.reminders as Array<{ title: string; dueDate: string; category: string }>).map(
+                                (item, idx) => (
+                                  <li key={`${item.title}-${idx}`} className="flex items-center justify-between gap-2">
+                                    <span className="truncate font-medium">{item.title}</span>
+                                    <span className="shrink-0 font-mono text-muted-foreground">{item.dueDate.slice(0, 10)}</span>
+                                  </li>
+                                )
+                              )}
+                            </ul>
+                          )}
 
                         {msg.pendingConfirmation.status === 'pending' && !msg.pendingConfirmation.expiresAt && (
                           <p className="text-xs text-muted-foreground">Ask the assistant to review this action again.</p>

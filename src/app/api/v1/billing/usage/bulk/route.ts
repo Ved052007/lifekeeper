@@ -11,7 +11,7 @@ const bulkUsageSchema = z.object({
     quantity: z.number().int().positive().default(1),
     resourceId: z.string().optional(),
     resourceType: z.string().optional(),
-    metadata: z.record(z.any()).optional(),
+    metadata: z.record(z.string(), z.any()).optional(),
   })).min(1).max(100), // Limit to 100 records per request
 });
 
@@ -93,7 +93,7 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
       select: { organizationId: true }
     });
 

@@ -266,7 +266,7 @@ export const validateSingleField = {
       return { success: true }
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return { error: error.errors[0]?.message }
+        return { error: error.issues[0]?.message }
       }
       return { error: 'Invalid value' }
     }
@@ -278,7 +278,7 @@ export const validateSingleField = {
       return { success: true }
     } catch (error) {
       if (error instanceof z.ZodError) {
-        return { error: error.errors[0]?.message }
+        return { error: error.issues[0]?.message }
       }
       return { error: 'Invalid email' }
     }

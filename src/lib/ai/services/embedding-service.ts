@@ -209,14 +209,23 @@ export class EmbeddingService {
       `🗑️ Deleting embeddings for document ${documentId} in organization ${organizationId}`
     )
 
-    // Get organization namespace
-    const namespaceInfo = await this.namespaceManager.getOrCreateNamespace(organizationId)
-    const organizationNamespace = namespaceInfo.namespace
+    const pineconeKey = process.env.PINECONE_API_KEY || ''
+    const isPineconeConfigured = Boolean(
+      pineconeKey &&
+        !/placeholder|your[-_]|changeme|example/i.test(pineconeKey) &&
+        process.env.PINECONE_INDEX_NAME
+    )
 
-    const index = this.pinecone.index(process.env.PINECONE_INDEX_NAME!)
-    const namespacedIndex = index.namespace(organizationNamespace)
+    if (isPineconeConfigured) {
+      // Get organization namespace
+      const namespaceInfo = await this.namespaceManager.getOrCreateNamespace(organizationId)
+      const organizationNamespace = namespaceInfo.namespace
 
-    await namespacedIndex.deleteMany({ documentId: { $eq: documentId }, organizationId: { $eq: organizationId } });
+      const index = this.pinecone.index(process.env.PINECONE_INDEX_NAME!)
+      const namespacedIndex = index.namespace(organizationNamespace)
+
+      await namespacedIndex.deleteMany({ documentId: { $eq: documentId }, organizationId: { $eq: organizationId } })
+    }
     if (process.env.ENABLE_PGVECTOR_FALLBACK === 'true') {
       await prisma.$executeRaw`DELETE FROM document_vectors WHERE organization_id = ${organizationId} AND document_id = ${documentId}`;
     }

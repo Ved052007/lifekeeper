@@ -1,6 +1,6 @@
 'use client'
 
-import { useQuery, type UseQueryResult } from '@tanstack/react-query'
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query'
 import { useAuth } from '@clerk/nextjs'
 import type { OverviewStatsData } from '@/components/dashboard/dashboard-stats'
 import type { UpcomingActivityItem } from '@/components/dashboard/upcoming-activity'
@@ -54,11 +54,24 @@ type NavigationData = Pick<DashboardOverviewResponse['overviewStats'], 'vaultSto
 
 export function useWorkspaceNavigation(enabled: boolean) {
   const { isLoaded, userId, orgId } = useAuth()
+  const queryClient = useQueryClient()
+  const overviewKey = [...DASHBOARD_OVERVIEW_QUERY_KEY, userId, orgId]
+
   return useQuery<NavigationData, Error>({
     queryKey: [...DASHBOARD_OVERVIEW_QUERY_KEY, userId, orgId, 'navigation'],
     enabled: enabled && Boolean(isLoaded && userId),
+    initialData: () => {
+      const cached = queryClient.getQueryData<DashboardOverviewResponse>(overviewKey)
+      if (!cached) return undefined
+      return {
+        vaultStorageFormatted: cached.overviewStats.vaultStorageFormatted,
+        vaultStoragePercent: cached.overviewStats.vaultStoragePercent,
+        upcomingActivity: cached.upcomingActivity,
+      }
+    },
+    initialDataUpdatedAt: () => queryClient.getQueryState(overviewKey)?.dataUpdatedAt,
     queryFn: async () => {
-      const response = await fetch('/api/v1/dashboard/navigation', { cache: 'no-store' })
+      const response = await fetch('/api/v1/dashboard/navigation')
       if (!response.ok) throw new Error('Workspace navigation data unavailable')
       return response.json()
     },

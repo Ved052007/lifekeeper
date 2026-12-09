@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { validateEnvVar, configToEnvVars } from '@/lib/config/error-config-persistence'
 import { validateConfig } from '@/lib/config/error-config'
+import { auth } from '@clerk/nextjs/server'
 import { isAdmin } from '@/lib/auth/admin-auth'
 
 /**
@@ -78,20 +79,26 @@ import { isAdmin } from '@/lib/auth/admin-auth'
  */
 export async function POST(request: NextRequest) {
   try {
-    // Verify admin access
-    const isAdminUser = await isAdmin();
+    const { userId } = await auth()
+    if (!userId) {
+      return NextResponse.json(
+        { success: false, error: 'Unauthorized' },
+        { status: 401 }
+      )
+    }
+    const isAdminUser = await isAdmin()
     if (!isAdminUser) {
       return NextResponse.json(
-        { success: false, error: 'Unauthorized - Admin access required' },
-        { status: 401 }
-      );
+        { success: false, error: 'Forbidden - Admin access required' },
+        { status: 403 }
+      )
     }
 
     const body = await request.json()
     const validationSchema = z.object({
       updateType: z.enum(['config', 'envVars']).default('envVars'),
-      config: z.record(z.any()).optional(),
-      envVars: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+      config: z.record(z.string(), z.any()).optional(),
+      envVars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
     })
 
     const { updateType, config, envVars } = validationSchema.parse(body)
@@ -183,7 +190,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         success: false,
         error: 'Invalid request format',
-        validationErrors: error.errors.map(e => `${e.path.join('.')}: ${e.message}`)
+        validationErrors: error.issues.map(e => `${e.path.join('.')}: ${e.message}`)
       }, { status: 400 })
     }
 

@@ -7,68 +7,24 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { SubscriptionsPanel } from "@/components/records/subscriptions-panel"
 import { ConvertDocumentDialog } from "@/components/records/convert-document-dialog"
-import type { RecordsSummaryData } from "@/components/records/types"
 import { formatRecordCurrency } from "@/lib/records/schemas"
+import {
+  EMPTY_RECORDS_SUMMARY,
+  useInvalidateRecordsSummary,
+  useRecordsSummary,
+} from "@/lib/queries/records-summary"
 import { ArrowRight, Sparkles, CreditCard, Wallet, FileCheck2 } from "lucide-react"
 
-const EMPTY_SUMMARY: RecordsSummaryData = {
-  authenticated: false,
-  counts: {
-    subscriptions: 0,
-    activeSubscriptions: 0,
-    bills: 0,
-    unpaidBills: 0,
-    warranties: 0,
-    expiringWarranties: 0,
-    assets: 0,
-    importantDates: 0,
-    upcomingImportantDates: 0,
-  },
-  metrics: {
-    monthlySubscriptionSpend: 0,
-    unpaidBillsTotal: 0,
-    totalAssetValue: 0,
-  },
-  vaultDocuments: [],
-  approvedDocuments: [],
-  linkOptions: {
-    subscriptions: [],
-    bills: [],
-    warranties: [],
-    assets: [],
-  },
-}
-
 export default function SubscriptionsPage() {
-  const [summary, setSummary] = React.useState<RecordsSummaryData>(EMPTY_SUMMARY)
-  const [summaryUnavailable, setSummaryUnavailable] = React.useState(false)
+  const summaryQuery = useRecordsSummary()
+  const invalidateSummary = useInvalidateRecordsSummary()
+  const summary = summaryQuery.data ?? EMPTY_RECORDS_SUMMARY
+  const summaryUnavailable = summaryQuery.isError
   const [convertOpen, setConvertOpen] = React.useState(false)
-  const [refreshTick, setRefreshTick] = React.useState(0)
-
-  React.useEffect(() => {
-    let cancelled = false
-    const run = async () => {
-      try {
-        const res = await fetch("/api/v1/records/summary")
-        if (!res.ok) throw new Error('Subscriptions summary unavailable')
-        const data = await res.json()
-        if (!data?.success) throw new Error('Subscriptions summary unavailable')
-        if (!cancelled) {
-          setSummary(data)
-          setSummaryUnavailable(false)
-        }
-      } catch {
-        if (!cancelled) setSummaryUnavailable(true)
-      }
-    }
-    void run()
-    return () => {
-      cancelled = true
-    }
-  }, [refreshTick])
+  const [convertTick, setConvertTick] = React.useState(0)
 
   const handleChanged = () => {
-    setRefreshTick((t) => t + 1)
+    invalidateSummary()
   }
 
   return (
@@ -114,7 +70,7 @@ export default function SubscriptionsPage() {
         {summaryUnavailable ? (
           <div role="alert" className="flex items-center gap-3 text-sm">
             Subscription totals are unavailable.
-            <Button variant="outline" size="sm" onClick={handleChanged}>Retry</Button>
+            <Button variant="outline" size="sm" onClick={() => void summaryQuery.refetch()}>Retry</Button>
           </div>
         ) : <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Card className="border-border bg-card shadow-subtle">
@@ -178,7 +134,7 @@ export default function SubscriptionsPage() {
         }
 
         <SubscriptionsPanel
-          key={`subs-${refreshTick}`}
+          key={`subs-${convertTick}`}
           vaultDocuments={summary.vaultDocuments}
           onChanged={handleChanged}
           onOpenConvert={() => setConvertOpen(true)}
@@ -190,7 +146,10 @@ export default function SubscriptionsPage() {
           document={null}
           approvedDocuments={summary.approvedDocuments}
           defaultRecordType="SUBSCRIPTION"
-          onConverted={handleChanged}
+          onConverted={() => {
+            handleChanged()
+            setConvertTick((t) => t + 1)
+          }}
         />
       </div>
     </LifekeeperShell>

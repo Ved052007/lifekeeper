@@ -1,16 +1,16 @@
-import type Stripe from 'stripe'
+type Period = { current_period_start?: unknown; current_period_end?: unknown }
 
-export function getSubscriptionPeriod(subscription: Partial<Stripe.Subscription> & Record<string, any>): {
+export function getSubscriptionPeriod(subscription: Period & { items?: { data?: readonly Period[] } }): {
   start: Date
   end: Date
 } {
-  const firstItem = subscription?.items?.data?.[0] as Record<string, any> | undefined
+  const firstItem = subscription?.items?.data?.[0]
   const rawStart =
     firstItem?.current_period_start ??
-    (subscription as any)?.current_period_start
+    subscription?.current_period_start
   const rawEnd =
     firstItem?.current_period_end ??
-    (subscription as any)?.current_period_end
+    subscription?.current_period_end
 
   const startSec = Number(rawStart)
   const endSec = Number(rawEnd)

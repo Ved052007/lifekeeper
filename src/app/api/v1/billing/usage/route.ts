@@ -377,7 +377,7 @@ const recordUsageSchema = z.object({
   quantity: z.number().int().positive().default(1),
   resourceId: z.string().optional(),
   resourceType: z.string().optional(),
-  metadata: z.record(z.any()).optional(),
+  metadata: z.record(z.string(), z.any()).optional(),
 });
 
 /**

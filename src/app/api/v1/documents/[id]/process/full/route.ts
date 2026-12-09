@@ -14,8 +14,8 @@ const schema = z.object({
     extractEntities: z.boolean().default(true), securityAnalysis: z.boolean().default(true),
     contractAnalysis: z.boolean().default(true), complianceCheck: z.boolean().default(true),
     generateEmbeddings: z.boolean().default(true), qualityScoring: z.boolean().default(true),
-  }).default({}),
-  options: z.object({ overwrite: z.boolean().default(false), priority: z.enum(['low', 'normal', 'high']).default('normal') }).default({}),
+  }).prefault({}),
+  options: z.object({ overwrite: z.boolean().default(false), priority: z.enum(['low', 'normal', 'high']).default('normal') }).prefault({}),
 });
 
 /** Keep provider calls in durable jobs rather than a long serverless HTTP request. */

@@ -1,6 +1,5 @@
 import { POST as uploadPost } from '@/app/api/v1/documents/upload/route';
 import { NextRequest } from 'next/server';
-import { auth } from '@clerk/nextjs/server';
 import { getCurrentUser } from '@/lib/auth';
 import { prisma } from '@/lib/db';
 import { supabaseAdmin } from '@/lib/supabase';
@@ -60,7 +59,7 @@ jest.mock('@/lib/inngest/client', () => ({
 describe('Supabase Private Storage Enforcement', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    (auth as jest.Mock).mockResolvedValue({ userId: 'user-clerk-1' });
+    jest.requireMock<{ auth: jest.Mock }>('@clerk/nextjs/server').auth.mockResolvedValue({ userId: 'user-clerk-1' });
     (getCurrentUser as jest.Mock).mockResolvedValue({
       id: 'internal-user-1',
       organizationId: 'org-test-1',

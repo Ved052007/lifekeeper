@@ -7,7 +7,6 @@
 import { jest } from '@jest/globals';
 
 // Mock environment variables
-process.env.NODE_ENV = 'test';
 process.env.OPENROUTER_API_KEY = 'sk-test-key';
 process.env.OPENROUTER_APP_NAME = 'Lifekeeper-Test';
 process.env.OPENROUTER_SITE_URL = 'https://test.lifekeeper.app';

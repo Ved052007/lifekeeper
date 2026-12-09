@@ -12,7 +12,26 @@ import {
   envVarsToConfig,
   type EnvVarOverrides
 } from '@/lib/config/error-config-persistence'
+import { auth } from '@clerk/nextjs/server'
 import { isAdmin } from '@/lib/auth/admin-auth'
+
+async function requireAdminAccess(): Promise<NextResponse | null> {
+  const { userId } = await auth()
+  if (!userId) {
+    return NextResponse.json(
+      { success: false, error: 'Unauthorized' },
+      { status: 401 }
+    )
+  }
+  const isAdminUser = await isAdmin()
+  if (!isAdminUser) {
+    return NextResponse.json(
+      { success: false, error: 'Forbidden - Admin access required' },
+      { status: 403 }
+    )
+  }
+  return null
+}
 
 /**
  * @swagger
@@ -61,12 +80,9 @@ import { isAdmin } from '@/lib/auth/admin-auth'
 export async function GET(request: NextRequest) {
   try {
     // Verify admin access
-    const isAdminUser = await isAdmin();
-    if (!isAdminUser) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized - Admin access required' },
-        { status: 401 }
-      );
+    const authError = await requireAdminAccess();
+    if (authError) {
+      return authError;
     }
 
     const config = getErrorConfig()
@@ -153,19 +169,16 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   try {
     // Verify admin access
-    const isAdminUser = await isAdmin();
-    if (!isAdminUser) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized - Admin access required' },
-        { status: 401 }
-      );
+    const authError = await requireAdminAccess();
+    if (authError) {
+      return authError;
     }
 
     const body = await request.json()
     const updateSchema = z.object({
       updateType: z.enum(['config', 'envVars']).default('envVars'),
-      config: z.record(z.any()).optional(),
-      envVars: z.record(z.union([z.string(), z.number(), z.boolean()])).optional(),
+      config: z.record(z.string(), z.any()).optional(),
+      envVars: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional(),
       validate: z.boolean().default(true),
     })
 
@@ -236,7 +249,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({
         success: false,
         error: 'Invalid request format',
-        validationErrors: error.errors.map(e => `${e.path.join('.')}: ${e.message}`)
+        validationErrors: error.issues.map(e => `${e.path.join('.')}: ${e.message}`)
       }, { status: 400 })
     }
 
@@ -285,12 +298,9 @@ export async function PUT(request: NextRequest) {
 export async function DELETE(request: NextRequest) {
   try {
     // Verify admin access
-    const isAdminUser = await isAdmin();
-    if (!isAdminUser) {
-      return NextResponse.json(
-        { success: false, error: 'Unauthorized - Admin access required' },
-        { status: 401 }
-      );
+    const authError = await requireAdminAccess();
+    if (authError) {
+      return authError;
     }
 
     const { searchParams } = new URL(request.url)

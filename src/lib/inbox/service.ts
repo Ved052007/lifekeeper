@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { dispatchCapture, enqueueCapture } from '@/lib/documents/capture-jobs';
+import { enqueueCapture, scheduleCaptureDispatch } from '@/lib/documents/capture-jobs';
 import { jsonObject, processingSnapshot, processingTransition, processingTransaction } from '@/lib/documents/processing-state';
 import { ExtractedIntelligenceSchema } from '@/lib/ai/intelligence/types';
 import { mapClassificationToDocumentType } from '@/lib/ai/intelligence/approval-service';
@@ -182,6 +182,6 @@ export async function reviewInbox(id: string, organizationId: string, userId: st
     });
     return { status: 'APPROVED' };
   });
-  if (result.runId) await dispatchCapture(result.runId, organizationId).catch(() => console.warn('Capture dispatch deferred'));
+  if (result.runId) await scheduleCaptureDispatch(result.runId, organizationId);
   return result;
 }

@@ -3,9 +3,18 @@ import { PrismaClient } from '@prisma/client'
 const globalForPrisma = globalThis as typeof globalThis & { prisma?: PrismaClient }
 
 function sanitizeDbUrl(raw: string): string {
-  if (raw.includes('%40')) return raw;
-  const match = raw.match(/^(postgresql:\/\/[^:]+:)(.*)@(aws-0-.*)$/);
-  return match ? `${match[1]}${encodeURIComponent(match[2])}@${match[3]}` : raw;
+  let normalized = raw;
+  if (!normalized.includes('%40')) {
+    const match = normalized.match(/^(postgresql:\/\/[^:]+:)(.*)@(aws-0-.*)$/);
+    if (match) {
+      normalized = `${match[1]}${encodeURIComponent(match[2])}@${match[3]}`;
+    }
+  }
+  if (normalized.includes('.supabase.com') && !normalized.includes('connect_timeout=')) {
+    const sep = normalized.includes('?') ? '&' : '?';
+    normalized = `${normalized}${sep}connect_timeout=15`;
+  }
+  return normalized;
 }
 
 if (process.env.DATABASE_URL) {

@@ -13,22 +13,19 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { AIServiceManager } from '../ai-service-manager';
+import { AIServiceManager, type AIMetrics } from '../ai-service-manager';
 import {
   UnifiedCompletionRequest,
   UnifiedEmbeddingRequest,
   UnifiedCompletionResponse,
   UnifiedEmbeddingResponse,
-  UnifiedStreamRequest,
-  AIServiceConfig,
-  AIMetrics,
-  ProviderConfig,
-  TaskType
+  UnifiedStreamRequest
 } from '../interfaces/types';
+import type { AIProviderAdapter } from '../interfaces';
 import { AIProviderRegistry } from '../registry/provider-registry';
-import { AIRequestRouter } from '../routing/request-router';
-import { CircuitBreakerManager } from '../circuit-breaker/circuit-breaker';
-import { AIFallbackStrategy } from '../fallback/fallback-strategy';
+import { AIRequestRouter, type RoutingDecision } from '../routing/request-router';
+import { CircuitBreakerManager, type CircuitBreakerMetrics } from '../circuit-breaker/circuit-breaker';
+import { AIFallbackStrategy, type FallbackResult } from '../fallback/fallback-strategy';
 import { AIConfiguration } from '../config/ai-config';
 import { AIMetricsIntegration } from '../monitoring/ai-metrics-integration';
 import MiddlewareManager from '../middleware';
@@ -62,6 +59,20 @@ const MockOpenAIAdapter = OpenAIAdapter as jest.MockedClass<typeof OpenAIAdapter
 const MockAnthropicAdapter = AnthropicAdapter as jest.MockedClass<typeof AnthropicAdapter>;
 const MockSmartOpenRouterAdapter = SmartOpenRouterAdapter as jest.MockedClass<typeof SmartOpenRouterAdapter>;
 const MockVercelAIAdapter = VercelAIAdapter as jest.MockedClass<typeof VercelAIAdapter>;
+const { DEFAULT_AI_CONFIG } = jest.requireActual<typeof import('../config/ai-config')>('../config/ai-config');
+type AIServiceConfig = NonNullable<ConstructorParameters<typeof AIServiceManager>[0]>;
+type ProviderConfig = NonNullable<Parameters<AIServiceManager['registerProvider']>[2]>;
+
+function routeTo(adapter: AIProviderAdapter, model: string, estimatedCost: number): RoutingDecision {
+  return { adapter, model, estimatedCost, selectedProvider: 'openai', estimatedLatency: 100, confidence: 0.95,
+    reasoningText: [], alternatives: [] };
+}
+
+function completedFallback<T>(result: T, totalLatency: number): FallbackResult<T> {
+  const adapter = new MockOpenAIAdapter({ apiKey: 'unit-test' });
+  return { result, totalLatency, successfulProvider: 'openai', totalAttempts: 1, fallbackAttempts: [],
+    primaryAttempt: { adapter, provider: 'openai', success: true, latency: totalLatency } };
+}
 
 describe('AIServiceManager Unit Tests', () => {
   let aiServiceManager: AIServiceManager;
@@ -153,6 +164,7 @@ describe('AIServiceManager Unit Tests', () => {
 
     // Setup default mock configurations
     mockAIConfig.getServiceConfig.mockReturnValue({
+      ...DEFAULT_AI_CONFIG,
       enabled: true,
       maxConcurrentRequests: 100,
       defaultTimeout: 30000,
@@ -185,6 +197,7 @@ describe('AIServiceManager Unit Tests', () => {
 
     mockAIConfig.isVercelEnabled.mockReturnValue(false);
     mockAIConfig.getVercelConfig.mockReturnValue({
+      ...DEFAULT_AI_CONFIG.vercel,
       enabled: false,
       useFor: [],
       fallbackToOurSystem: true
@@ -241,8 +254,11 @@ describe('AIServiceManager Unit Tests', () => {
     });
 
     it('should ignore configuration on subsequent calls', () => {
-      const config1: AIServiceConfig = { enableFallback: true };
-      const config2: AIServiceConfig = { enableFallback: false };
+      const config1: AIServiceConfig = {
+        enableFallback: true, enableCircuitBreaker: true, enableCaching: true,
+        defaultTimeout: 30000, maxConcurrentRequests: 100,
+      };
+      const config2: AIServiceConfig = { ...config1, enableFallback: false };
 
       const instance1 = AIServiceManager.getInstance(config1);
       const instance2 = AIServiceManager.getInstance(config2);
@@ -283,7 +299,7 @@ describe('AIServiceManager Unit Tests', () => {
     });
 
     it('should get provider status', () => {
-      const status = { enabled: true, healthy: true, lastHealthCheck: new Date() };
+      const status = { enabled: true, healthy: true, priority: 10, errorCount: 0, lastHealthCheck: new Date() };
       mockRegistry.getProviderStatus.mockReturnValue(status);
 
       const result = aiServiceManager.getProviderStatus('openai');
@@ -401,7 +417,8 @@ describe('AIServiceManager Unit Tests', () => {
       });
 
       expect(mockOpenRouterAdapter.initialize).toHaveBeenCalled();
-      expect(mockRegistry.register).toHaveBeenCalledWith('openrouter', mockOpenRouterAdapter, {
+      expect(mockRegistry.register.mock.calls.find(([provider]) => provider === 'openrouter')?.[1]).toBe(mockOpenRouterAdapter);
+      expect(mockRegistry.register).toHaveBeenCalledWith('openrouter', expect.anything(), {
         enabled: true,
         priority: 10,
         maxConcurrentRequests: 100,
@@ -446,7 +463,6 @@ describe('AIServiceManager Unit Tests', () => {
       };
 
       mockResponse = {
-        id: 'comp-123',
         content: 'I am doing well, thank you!',
         model: 'gpt-3.5-turbo',
         usage: {
@@ -464,12 +480,7 @@ describe('AIServiceManager Unit Tests', () => {
     });
 
     it('should generate completion with fallback enabled', async () => {
-      const fallbackResult = {
-        result: mockResponse,
-        successfulProvider: 'openai',
-        totalLatency: 1500,
-        attemptsUsed: 1
-      };
+      const fallbackResult = completedFallback(mockResponse, 1500);
 
       mockFallbackStrategy.executeCompletionWithFallback.mockResolvedValue(fallbackResult);
 
@@ -489,16 +500,9 @@ describe('AIServiceManager Unit Tests', () => {
         maxConcurrentRequests: 100
       });
 
-      const mockAdapter = {
-        generateCompletion: jest.fn().mockResolvedValue(mockResponse)
-      };
-
-      const routingResult = {
-        adapter: mockAdapter,
-        selectedProvider: 'openai',
-        estimatedCost: 0.002,
-        confidence: 0.95
-      };
+      const mockAdapter = new MockOpenAIAdapter({ apiKey: 'unit-test' });
+      mockAdapter.generateCompletion = jest.fn().mockResolvedValue(mockResponse);
+      const routingResult = routeTo(mockAdapter, mockRequest.model, 0.002);
 
       mockRouter.route.mockResolvedValue(routingResult);
 
@@ -552,12 +556,7 @@ describe('AIServiceManager Unit Tests', () => {
     });
 
     it('should record metrics for successful completion', async () => {
-      const fallbackResult = {
-        result: mockResponse,
-        successfulProvider: 'openai',
-        totalLatency: 1500,
-        attemptsUsed: 1
-      };
+      const fallbackResult = completedFallback(mockResponse, 1500);
 
       mockFallbackStrategy.executeCompletionWithFallback.mockResolvedValue(fallbackResult);
 
@@ -608,26 +607,19 @@ describe('AIServiceManager Unit Tests', () => {
 
       mockResponse = {
         embedding: new Array(1536).fill(0).map(() => Math.random()),
+        model: 'text-embedding-3-small',
         usage: {
-          promptTokens: 5,
           totalTokens: 5
         },
         metadata: {
           provider: 'openai',
-          model: 'text-embedding-3-small',
-          organizationId: 'org-123',
-          userId: 'user-456'
+          dimensions: 1536
         }
       };
     });
 
     it('should generate embedding with fallback enabled', async () => {
-      const fallbackResult = {
-        result: mockResponse,
-        successfulProvider: 'openai',
-        totalLatency: 800,
-        attemptsUsed: 1
-      };
+      const fallbackResult = completedFallback(mockResponse, 800);
 
       mockFallbackStrategy.executeEmbeddingWithFallback.mockResolvedValue(fallbackResult);
 
@@ -646,16 +638,9 @@ describe('AIServiceManager Unit Tests', () => {
         maxConcurrentRequests: 100
       });
 
-      const mockAdapter = {
-        generateEmbedding: jest.fn().mockResolvedValue(mockResponse)
-      };
-
-      const routingResult = {
-        adapter: mockAdapter,
-        selectedProvider: 'openai',
-        estimatedCost: 0.001,
-        confidence: 0.95
-      };
+      const mockAdapter = new MockOpenAIAdapter({ apiKey: 'unit-test' });
+      mockAdapter.generateEmbedding = jest.fn().mockResolvedValue(mockResponse);
+      const routingResult = routeTo(mockAdapter, mockRequest.model, 0.001);
 
       mockRouter.route.mockResolvedValue(routingResult);
 
@@ -689,9 +674,9 @@ describe('AIServiceManager Unit Tests', () => {
 
     it('should stream completion with fallback enabled', async () => {
       const mockStream = (async function* () {
-        yield { content: 'Once', metadata: { provider: 'openai' } };
-        yield { content: ' upon', metadata: { provider: 'openai' } };
-        yield { content: ' a time', metadata: { provider: 'openai' } };
+        yield { content: 'Once', metadata: { provider: 'openai', model: mockRequest.model } };
+        yield { content: ' upon', metadata: { provider: 'openai', model: mockRequest.model } };
+        yield { content: ' a time', metadata: { provider: 'openai', model: mockRequest.model } };
       })();
 
       mockFallbackStrategy.executeStreamWithFallback.mockReturnValue(mockStream);
@@ -718,20 +703,13 @@ describe('AIServiceManager Unit Tests', () => {
       });
 
       const mockStream = (async function* () {
-        yield { content: 'Hello', metadata: { provider: 'openai' } };
-        yield { content: ' world', metadata: { provider: 'openai' } };
+        yield { content: 'Hello', metadata: { provider: 'openai', model: mockRequest.model } };
+        yield { content: ' world', metadata: { provider: 'openai', model: mockRequest.model } };
       })();
 
-      const mockAdapter = {
-        streamCompletion: jest.fn().mockReturnValue(mockStream)
-      };
-
-      const routingResult = {
-        adapter: mockAdapter,
-        selectedProvider: 'openai',
-        estimatedCost: 0.003,
-        confidence: 0.95
-      };
+      const mockAdapter = new MockOpenAIAdapter({ apiKey: 'unit-test' });
+      mockAdapter.streamCompletion = jest.fn().mockReturnValue(mockStream);
+      const routingResult = routeTo(mockAdapter, mockRequest.model, 0.003);
 
       mockRouter.route.mockResolvedValue(routingResult);
 
@@ -755,6 +733,8 @@ describe('AIServiceManager Unit Tests', () => {
       mockRegistry.getProviderStatus.mockImplementation((provider) => ({
         healthy: provider !== 'anthropic', // Simulate anthropic being unhealthy
         enabled: true,
+        priority: 10,
+        errorCount: provider === 'anthropic' ? 1 : 0,
         lastHealthCheck: new Date()
       }));
 
@@ -779,6 +759,8 @@ describe('AIServiceManager Unit Tests', () => {
       mockRegistry.getProviderStatus.mockReturnValue({
         healthy: true,
         enabled: true,
+        priority: 10,
+        errorCount: 0,
         lastHealthCheck: new Date()
       });
 
@@ -874,10 +856,10 @@ describe('AIServiceManager Unit Tests', () => {
 
   describe('Circuit Breaker Integration', () => {
     it('should get circuit breaker status', () => {
-      const circuitBreakerStatus = {
-        openai: { state: 'closed', failures: 0, lastFailure: null },
-        anthropic: { state: 'open', failures: 5, lastFailure: new Date() }
-      };
+      const circuitBreakerStatus = new Map<string, CircuitBreakerMetrics>([
+        ['openai', { state: 'closed', failureCount: 0, successCount: 10, errorRate: 0, uptime: 1 }],
+        ['anthropic', { state: 'open', failureCount: 5, successCount: 5, lastFailureTime: new Date(), errorRate: 0.5, uptime: 0.5 }],
+      ]);
 
       mockCircuitBreaker.getAllProviderMetrics.mockReturnValue(circuitBreakerStatus);
 
@@ -912,6 +894,7 @@ describe('AIServiceManager Unit Tests', () => {
   describe('Configuration Management', () => {
     it('should get current configuration', () => {
       const config = {
+        ...DEFAULT_AI_CONFIG,
         enabled: true,
         maxConcurrentRequests: 100,
         defaultTimeout: 30000
@@ -937,8 +920,9 @@ describe('AIServiceManager Unit Tests', () => {
 
     it('should validate configuration', () => {
       const validation = {
-        valid: true,
-        errors: []
+        isValid: true,
+        errors: [],
+        warnings: []
       };
 
       mockAIConfig.validateConfiguration.mockReturnValue(validation);
@@ -1001,12 +985,11 @@ describe('AIServiceManager Unit Tests', () => {
 
     it('should get OpenRouter health metrics', async () => {
       const healthMetrics = {
-        status: 'healthy',
-        availableProviders: ['openai', 'anthropic'],
-        latency: 150
+        healthy: true,
+        lastHealthCheck: new Date()
       };
 
-      mockOpenRouterAdapter.getHealthMetrics.mockResolvedValue(healthMetrics);
+      mockOpenRouterAdapter.getHealthMetrics.mockReturnValue(healthMetrics);
 
       const result = await aiServiceManager.getOpenRouterHealth();
 
@@ -1014,7 +997,7 @@ describe('AIServiceManager Unit Tests', () => {
     });
 
     it('should handle OpenRouter health check errors', async () => {
-      mockOpenRouterAdapter.getHealthMetrics.mockRejectedValue(new Error('Health check failed'));
+      mockOpenRouterAdapter.getHealthMetrics.mockImplementation(() => { throw new Error('Health check failed'); });
 
       const result = await aiServiceManager.getOpenRouterHealth();
 
@@ -1043,8 +1026,8 @@ describe('AIServiceManager Unit Tests', () => {
     it('should get provider performance comparison', async () => {
       const comparison = {
         providers: [
-          { name: 'openai', avgLatency: 800, costPer1k: 0.002 },
-          { name: 'anthropic', avgLatency: 900, costPer1k: 0.003 }
+          { name: 'openai', requests: 2, averageLatency: 800, averageCost: 0.002, successRate: 1, qualityScore: 0.9 },
+          { name: 'anthropic', requests: 2, averageLatency: 900, averageCost: 0.003, successRate: 1, qualityScore: 0.9 }
         ],
         recommendations: ['Use OpenAI for cost-sensitive tasks']
       };
@@ -1061,6 +1044,8 @@ describe('AIServiceManager Unit Tests', () => {
         enabled: true,
         priority: 5,
         maxConcurrentRequests: 100,
+        healthy: true,
+        errorCount: 0,
         lastHealthCheck: new Date()
       };
 
@@ -1100,11 +1085,11 @@ describe('AIServiceManager Unit Tests', () => {
       mockAIConfig.isVercelEnabled.mockReturnValue(true);
       mockAIConfig.getVercelConfig.mockReturnValue({
         enabled: true,
-        useFor: ['streaming', 'functions'],
+        useFor: ['streaming', 'structured-output'],
         enableFunctionCalling: true,
         enableVision: true,
         fallbackToOurSystem: true,
-        costLimits: { maxPerRequest: 1.0 }
+        costLimits: { maxPerRequest: 1.0, maxDaily: 50 }
       });
 
       const serviceManager = new AIServiceManager({

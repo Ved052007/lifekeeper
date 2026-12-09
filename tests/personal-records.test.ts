@@ -403,7 +403,7 @@ describe('Lifekeeper Personal Records Module', () => {
       (prisma.personalWarranty.count as jest.Mock).mockResolvedValue(1);
       const listed = await listWarranties(ORG_ID, {
         search: 'MacBook',
-        expiryWindow: 'ALL',
+        expiryStatus: 'ALL',
         page: 1,
         limit: 12,
         skip: 0,

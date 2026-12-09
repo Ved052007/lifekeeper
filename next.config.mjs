@@ -39,8 +39,8 @@ const nextConfig = {
     tsconfigPath: 'tsconfig.build.json',
   },
   typedRoutes: true,
-  // Tesseract resolves its Node worker script relative to the installed package.
-  serverExternalPackages: ['swagger-jsdoc', 'pdf-parse', 'tesseract.js'],
+  // Tesseract loads its Node worker at runtime. ExcelJS has optional S3 support through unzipper.
+  serverExternalPackages: ['swagger-jsdoc', 'pdf-parse', 'tesseract.js', 'exceljs'],
   outputFileTracingIncludes: {
     '/api/inngest': ocrWasm,
     '/api/v1/file-processing': ocrWasm,

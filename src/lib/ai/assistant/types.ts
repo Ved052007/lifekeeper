@@ -43,7 +43,7 @@ export interface ToolActivity {
 
 export interface PendingConfirmation {
   id: string;
-  toolName: 'create_reminder' | 'update_record';
+  toolName: 'create_reminder' | 'create_reminders_batch' | 'update_record';
   title: string;
   description: string;
   payload: Record<string, any>;

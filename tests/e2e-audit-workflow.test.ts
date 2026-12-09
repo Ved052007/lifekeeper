@@ -7,6 +7,7 @@
  */
 
 import { NextRequest } from 'next/server';
+import { jsonObject } from '@/lib/documents/processing-state';
 
 // ---------------------------------------------------------------------------
 // Stateful in-memory store (simulates relational DB tables across all 12 steps)
@@ -95,7 +96,7 @@ function hydrateAsset(asset: any) {
   return {
     ...asset,
     receiptDocument: asset.receiptDocumentId ? store.documents.get(asset.receiptDocumentId) ?? null : null,
-    warrantyRecord: asset.warrantyId ? store.warranties.get(asset.warrantyId) ?? null : null,
+    warranty: asset.warrantyId ? store.warranties.get(asset.warrantyId) ?? null : null,
     documents: [],
     reminders: Array.from(store.reminders.values()).filter((r) => r.assetId === asset.id),
   };
@@ -526,7 +527,7 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
 
     const savedDoc = await saveDocumentIntelligence(receiptDoc.id, intelligence);
     expect(savedDoc.workflowStatus).toBe('REVIEW');
-    expect(savedDoc.analysis.intelligence).toBeDefined();
+    expect(jsonObject(savedDoc.analysis).intelligence).toBeDefined();
 
     // Step 5 & 6: User reviews, corrects fields, and explicitly approves extraction
     const approval = await approveDocumentIntelligence(
@@ -543,16 +544,18 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
         invoiceNumber: 'INV-APL-99421',
         summary: 'MacBook Pro 16-inch M4 Max purchase receipt from Apple Store for $2,499.00',
         createReminder: false, // User chooses explicit manual reminder in Step 9
+        createAsset: false,
       }
     );
     expect(approval.document.workflowStatus).toBe('APPROVED');
-    expect(approval.document.analysis.intelligence.reviewStatus).toBe('APPROVED');
-    expect(approval.document.analysis.intelligence.amount.value).toBe(2499.0);
+    const reviewed = jsonObject(jsonObject(approval.document.analysis).intelligence);
+    expect(reviewed.reviewStatus).toBe('APPROVED');
+    expect(jsonObject(reviewed.amount).value).toBe(2499.0);
 
     // Step 7: Create an Asset record connected to the approved receipt
     macbookAsset = await createAsset(ALICE_ORG, aliceUser.id, {
       name: 'MacBook Pro 16-inch M4 Max',
-      category: 'ELECTRONICS',
+      category: 'RECEIPTS_WARRANTIES',
       purchaseDate: new Date('2026-01-15T00:00:00.000Z'),
       purchasePrice: 2499.0,
       currency: 'USD',
@@ -594,18 +597,19 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
       warrantyId: appleCareWarranty.id,
     });
     expect(linkedAsset?.warrantyId).toBe(appleCareWarranty.id);
-    expect(linkedAsset?.warrantyRecord?.product).toBe('MacBook Pro 16-inch M4 Max');
+    expect(linkedAsset?.warranty?.product).toBe('MacBook Pro 16-inch M4 Max');
 
     // Step 9: Create expiration reminder linked to Asset, Warranty, and Warranty Document
     expirationReminder = await createReminder(ALICE_ORG, aliceUser.id, {
       title: 'MacBook Pro AppleCare+ Warranty Expiration',
       description: 'Review AppleCare+ coverage renewal before expiration',
-      category: 'WARRANTY_EXPIRY',
+      category: 'WARRANTY_EXPIRATIONS',
       dueDate: new Date('2029-01-15T12:00:00.000Z'),
       reminderLeadDays: 30,
       priority: 'HIGH',
-      channels: { inApp: true, email: true },
+      channels: { inApp: true, email: true, push: false, sms: false },
       isRecurring: false,
+      recurrenceRule: 'NONE',
       assetId: macbookAsset.id,
       warrantyId: appleCareWarranty.id,
       documentId: warrantyDoc.id,
@@ -617,8 +621,10 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
 
     // Step 10: View the reminder in the timeline
     const timeline = await listReminders(ALICE_ORG, {
-      status: 'all',
-      category: 'all',
+      view: 'timeline',
+      status: 'ALL',
+      category: 'ALL',
+      priority: 'ALL',
       sortBy: 'dueDate',
       sortOrder: 'asc',
       page: 1,
@@ -672,6 +678,8 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
       approveDocumentIntelligence(receiptDoc.id, BOB_ORG, bobUser.id, {
         classification: 'RECEIPT',
         vendor: 'Attacker Vendor',
+        createAsset: false,
+        createReminder: false,
       })
     ).rejects.toThrow(/not found|access denied/i);
 

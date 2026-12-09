@@ -1,0 +1,6 @@
+SYNTHETIC RECEIPT
+Merchant: Example Stationery
+Receipt number: LK-TEST-2470
+Date: 2026-12-09
+Total: USD 24.70
+Reference: TEST-REDACT-ME

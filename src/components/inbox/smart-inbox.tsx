@@ -14,6 +14,7 @@ import type { getInbox } from '@/lib/inbox/service';
 import { policyComparisonHref } from '@/lib/documents/policy-terms';
 import { invalidateRecordProjections } from '@/lib/queries/record-projections';
 import { DASHBOARD_OVERVIEW_QUERY_KEY } from '@/lib/queries/dashboard-overview';
+import { UPLOAD_CONCURRENCY, runWithConcurrency } from '@/lib/documents/batch-upload';
 
 const FileViewerModal = dynamic(() => import('@/components/documents/file-viewer-modal').then(module => module.FileViewerModal), {
   ssr: false, loading: () => <p role="status" className="mt-3 text-sm text-muted-foreground">Loading file preview…</p>,
@@ -71,19 +72,50 @@ export function SmartInbox({ initialSelected = '' }: { initialSelected?: string 
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    const data = new FormData(form);
-    data.set('inbox', 'true');
+    const input = form.elements.namedItem('file') as HTMLInputElement | null;
+    const files = Array.from(input?.files ?? []);
+    if (files.length === 0) return;
+
     setBusy(true); setError(''); setMessage('');
     try {
-      const result = await read<{ id: string; duplicate: boolean }>(await fetch('/api/v1/documents/upload', { method: 'POST', body: data }));
-      form.reset();
-      setCursor(undefined);
-      select(result.id);
-      setMessage(result.duplicate ? 'This exact file is already in the inbox.' : 'File saved to the inbox.');
-      if (!result.duplicate) void cache.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY });
-      if (result.id === selected && !cursor) void query.refetch();
-    } catch (e) {
-      setError((e as Error).message);
+      let lastId = '';
+      let uploaded = 0;
+      let duplicates = 0;
+      let firstError = '';
+
+      await runWithConcurrency(files, UPLOAD_CONCURRENCY, async (file) => {
+        try {
+          const data = new FormData();
+          data.append('file', file);
+          data.set('inbox', 'true');
+          const result = await read<{ id: string; duplicate: boolean }>(
+            await fetch('/api/v1/documents/upload', { method: 'POST', body: data })
+          );
+          lastId = result.id;
+          if (result.duplicate) duplicates += 1;
+          else uploaded += 1;
+        } catch (err) {
+          if (!firstError) firstError = (err as Error).message;
+        }
+      });
+
+      if (uploaded > 0 || duplicates > 0) {
+        form.reset();
+        setCursor(undefined);
+        if (lastId) select(lastId);
+        if (files.length === 1) {
+          setMessage(duplicates > 0 ? 'This exact file is already in the inbox.' : 'File saved to the inbox.');
+        } else {
+          setMessage(
+            `Processed ${uploaded + duplicates} of ${files.length} files (${uploaded} new, ${duplicates} duplicate${duplicates === 1 ? '' : 's'}).`
+          );
+        }
+        if (uploaded > 0) {
+          void cache.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY });
+        }
+        if (lastId === selected && !cursor) void query.refetch();
+      }
+      if (firstError) setError(firstError);
     } finally {
       setBusy(false);
     }
@@ -114,10 +146,10 @@ export function SmartInbox({ initialSelected = '' }: { initialSelected?: string 
         </div>
         {query.data?.canWrite && <form onSubmit={upload} className="flex max-w-full flex-wrap items-end gap-2">
           <label className="grid min-w-0 gap-1 text-xs font-medium">
-            Document, screenshot or note
-            <Input name="file" type="file" required className="h-11 max-w-[17rem] bg-card" />
+            Documents, screenshots or notes
+            <Input name="file" type="file" multiple required className="h-11 max-w-[17rem] bg-card" />
           </label>
-          <Button disabled={busy} className="min-h-11"><Upload aria-hidden="true" />Capture file</Button>
+          <Button disabled={busy} className="min-h-11"><Upload aria-hidden="true" />Capture files</Button>
         </form>}
       </header>
 

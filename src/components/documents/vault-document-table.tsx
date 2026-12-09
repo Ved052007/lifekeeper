@@ -25,6 +25,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { RecordStatus } from "@/components/design-system/record-status"
+import { getCategoryMeta } from '@/lib/documents/categories'
 import { DocumentItem } from './vault-document-card'
 
 interface VaultDocumentTableProps {
@@ -35,18 +36,6 @@ interface VaultDocumentTableProps {
   onArchive: (doc: DocumentItem) => void
   onRestore: (doc: DocumentItem) => void
   onDelete: (doc: DocumentItem) => void
-}
-
-const CATEGORY_COLORS: Record<string, { label: string; badge: string }> = {
-  INSURANCE: { label: 'Insurance', badge: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
-  HEALTH_MEDICAL: { label: 'Health & Medical', badge: 'bg-teal-50 text-teal-800 border-teal-200' },
-  LEGAL_ESTATE: { label: 'Legal & Estate', badge: 'bg-amber-50 text-amber-800 border-amber-200' },
-  TAXES_FINANCE: { label: 'Taxes & Finance', badge: 'bg-blue-50 text-blue-800 border-blue-200' },
-  FAMILY_IDENTITY: { label: 'Family & Identity', badge: 'bg-purple-50 text-purple-800 border-purple-200' },
-  PROPERTY_VEHICLE: { label: 'Property & Vehicle', badge: 'bg-stone-100 text-stone-800 border-stone-200' },
-  RECEIPTS_WARRANTIES: { label: 'Warranties & Receipts', badge: 'bg-orange-50 text-orange-800 border-orange-200' },
-  EMPLOYMENT_CAREER: { label: 'Employment', badge: 'bg-indigo-50 text-indigo-800 border-indigo-200' },
-  OTHER: { label: 'General', badge: 'bg-warm-light text-warm-ink border-warm-border' },
 }
 
 export function VaultDocumentTable({
@@ -105,7 +94,7 @@ export function VaultDocumentTable({
           </thead>
           <tbody className="divide-y divide-warm-border/60">
             {documents.map((doc) => {
-              const category = CATEGORY_COLORS[doc.documentType] || CATEGORY_COLORS.OTHER
+              const category = getCategoryMeta(doc.documentType, doc.tags)
               const isArchived = doc.workflowStatus === 'ARCHIVED' || !!doc.deletedAt
 
               return (

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { stripe } from '@/lib/stripe-server'
 import { getSubscriptionPlans } from '@/lib/stripe'
+import { getCurrentUser } from '@/lib/auth'
 
 export async function POST(req: NextRequest) {
   try {
@@ -11,6 +12,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { success: false, error: 'Authentication required' },
         { status: 401 }
+      )
+    }
+
+    const currentUser = await getCurrentUser()
+    if (!currentUser?.organizationId) {
+      return NextResponse.json(
+        { success: false, error: 'Organization account unavailable' },
+        { status: 403 }
       )
     }
 
@@ -46,12 +55,16 @@ export async function POST(req: NextRequest) {
       cancel_url: `${req.nextUrl.origin}/?canceled=true`,
       metadata: {
         userId,
+        organizationId: currentUser.organizationId,
         planId,
+        planType: plan.planType,
       },
       subscription_data: {
         metadata: {
           userId,
+          organizationId: currentUser.organizationId,
           planId,
+          planType: plan.planType,
         },
         trial_period_days: 14, // 14-day free trial
       },

@@ -323,7 +323,7 @@ async function fetchProfileData(userId: string) {
     console.log('Profile GET: Looking for user in database')
     console.log('Profile GET: searching for clerkId =', userId)
     let user = await db.user.findUnique({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null },
       include: { organization: true }
     })
     console.log('Profile GET: Found user =', !!user)
@@ -482,7 +482,7 @@ async function fetchProfileData(userId: string) {
           }, 100);
 
           return newProfile;
-        })
+        }, { maxWait: 10000, timeout: 15000 })
 
         console.log('Profile GET: Successfully created/found profile:', profile.id)
         return {
@@ -686,7 +686,7 @@ export const PATCH = asyncHandler(async (request: NextRequest) => {
 
     // Get user's organization and profile or create if doesn't exist
     let user = await db.user.findUnique({
-      where: { clerkId: userId },
+      where: { clerkId: userId, deletedAt: null },
       include: { organization: true }
     })
 

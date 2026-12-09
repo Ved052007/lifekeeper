@@ -251,3 +251,15 @@ The manual pack review with no saved incident showed both selected terms as elig
 **Open gates.** Human comparative usability, hosted services, real-device accessibility, screen-reader output and a complete keyboard-only browser replay of every server mutation remain **UNVERIFIED**. The evidence-pack extension has no measured comparative usability result. The inherited dependency audit and whole-tree type issues remain open. Production release remains blocked.
 
 Test reports and screenshots are in `.cache/evolution/phase-six-input-evidence`. Stop at the Phase 6 checkpoint and await authorization for Phase 7.
+
+## Implementation Phase 7
+
+**Local audit checkpoint complete. Production release remains BLOCKED.** The user authorized Phase 7 from `e00eb3e`. [Audit, performance and release evidence](PHASE_SEVEN.md). Captured the working overlays in `phase-seven-input` and the scoped candidate in `phase-seven-final`. The standalone candidate passed, including both HTTP 410 responses for the retired vendor upload route. The live advisory count fell from 12 to 9 high findings. The synthetic evidence-pack backup restored and the Phase 6 review migration reapplied with both selections and the original digest preserved.
+
+The candidate replay passed 20 evidence-review cases, two-tenant boundaries, account revocation, a synthetic Stripe signature and repeat delivery, and the retained browser workflow. Both Jest replays, 23 Node regressions, 18 migrations, build-scope types and lint passed. Whole-tree TypeScript retains 465 diagnostics. The paired production fixtures recorded zero failed HTTP capacity samples. The corrected visual replay measured first-use and empty-state artwork and verified that populated Documents fetched neither editorial asset.
+
+**Resume release verification.** Start from the recorded candidate and use an authorized staging target for hosted identity, storage, jobs, billing, provider evidence, privacy and restore. Resolve the advisory and type gates and record the open accessibility, human usability and folder-restore evidence. Phase 5 remains deferred. The local release candidate is a workspace checkpoint. Existing staged user work was preserved.
+
+## Release completion checkpoint
+
+**Local code gates passed. Production release remains BLOCKED.** [Release completion evidence](RELEASE_COMPLETION.md). From the Phase 7 workspace, resolved all 465 inherited whole-tree TypeScript diagnostics and reduced the public npm production audit from nine high findings to zero. The final candidate passed 452 Jest tests, the separate 190-test source replay, 23 regressions, 18 migrations, standalone build and workbook and OCR smoke, synthetic restore, and the browser and worker replay with 20 evidence-review cases. Remaining hosted and independent usability checks require an authorized staging environment and the applicable participants and devices. The active workspace development server retains its prior install. Phase 5 remains deferred.
