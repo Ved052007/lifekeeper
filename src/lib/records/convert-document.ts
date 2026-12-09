@@ -12,7 +12,7 @@ export async function convertApprovedDocumentToRecord(
 ) {
   return prisma.$transaction(
     tx => convertInTransaction(tx, documentId, organizationId, userId, input),
-    { isolationLevel: 'Serializable' },
+    { isolationLevel: 'Serializable', maxWait: 10000, timeout: 20000 },
   );
 }
 
@@ -60,7 +60,7 @@ async function convertInTransaction(
     createdRecord = await createSubscription(organizationId, userId, {
       ...input.data,
       documentIds: docIds,
-    }, tx);
+    }, tx, { verifiedDocumentIds: [documentId] });
     newlyLinkedEntries.push({
       type: 'SUBSCRIPTION',
       id: createdRecord.id,
@@ -84,7 +84,10 @@ async function convertInTransaction(
         assetId: null,
         billId: null,
         warrantyId: null,
-      }, tx);
+      }, tx, undefined, {
+        verifiedDocumentIds: [documentId],
+        verifiedRecordIds: { subscriptionId: createdRecord.id },
+      });
       newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
@@ -97,7 +100,7 @@ async function convertInTransaction(
     createdRecord = await createBill(organizationId, userId, {
       ...input.data,
       documentIds: docIds,
-    }, tx);
+    }, tx, { verifiedDocumentIds: [documentId] });
     newlyLinkedEntries.push({
       type: 'BILL',
       id: createdRecord.id,
@@ -121,7 +124,10 @@ async function convertInTransaction(
         assetId: null,
         subscriptionId: null,
         warrantyId: null,
-      }, tx);
+      }, tx, undefined, {
+        verifiedDocumentIds: [documentId],
+        verifiedRecordIds: { billId: createdRecord.id },
+      });
       newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
@@ -133,7 +139,7 @@ async function convertInTransaction(
     createdRecord = await createWarranty(organizationId, userId, {
       ...input.data,
       receiptDocumentId: input.data.receiptDocumentId || documentId,
-    }, tx);
+    }, tx, { verifiedDocumentIds: [documentId] });
     newlyLinkedEntries.push({
       type: 'WARRANTY',
       id: createdRecord.id,
@@ -159,7 +165,10 @@ async function convertInTransaction(
         assetId: null,
         subscriptionId: null,
         billId: null,
-      }, tx);
+      }, tx, undefined, {
+        verifiedDocumentIds: [documentId],
+        verifiedRecordIds: { warrantyId: createdRecord.id },
+      });
       newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
@@ -175,7 +184,7 @@ async function convertInTransaction(
       createdWarranty = await createWarranty(organizationId, userId, {
         ...input.warrantyData,
         receiptDocumentId: input.warrantyData.receiptDocumentId || documentId,
-      }, tx);
+      }, tx, { verifiedDocumentIds: [documentId] });
       warrantyId = createdWarranty.id;
       newlyLinkedEntries.push({
         type: 'WARRANTY',
@@ -189,7 +198,10 @@ async function convertInTransaction(
       ...input.data,
       receiptDocumentId: input.data.receiptDocumentId || documentId,
       warrantyId,
-    }, tx);
+    }, tx, {
+      verifiedDocumentIds: [documentId],
+      verifiedRecordIds: createdWarranty ? { warrantyId: createdWarranty.id } : undefined,
+    });
     newlyLinkedEntries.push({
       type: 'ASSET',
       id: createdRecord.id,
@@ -215,7 +227,13 @@ async function convertInTransaction(
         warrantyId: createdWarranty.id,
         subscriptionId: null,
         billId: null,
-      }, tx);
+      }, tx, undefined, {
+        verifiedDocumentIds: [documentId],
+        verifiedRecordIds: {
+          assetId: createdRecord.id,
+          warrantyId: createdWarranty.id,
+        },
+      });
       newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
@@ -227,7 +245,7 @@ async function convertInTransaction(
     createdRecord = await createImportantDate(organizationId, userId, {
       ...input.data,
       documentId: input.data.documentId || documentId,
-    }, tx);
+    }, tx, undefined, { verifiedDocumentIds: [documentId] });
     newlyLinkedEntries.push({
       type: 'IMPORTANT_DATE',
       id: createdRecord.id,

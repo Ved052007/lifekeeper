@@ -31,12 +31,29 @@ export async function POST(
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
-    if ((error as { code?: string } | null)?.code === 'P2034') {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'P2034') {
       return NextResponse.json({ error: 'The document or its records changed. Retry the conversion.' }, { status: 409 });
     }
-    const message = error instanceof Error ? error.message : 'Failed to convert document to personal record';
-    const status =
-      message.includes('approved') ? 409 : message.includes('not found') ? 404 : 500;
-    return NextResponse.json({ error: message }, { status });
+    console.error('Error converting approved document to personal record:', error);
+
+    const rawMessage = error instanceof Error ? error.message : '';
+    if (rawMessage.includes('approved')) {
+      return NextResponse.json({ error: rawMessage }, { status: 409 });
+    }
+    if (rawMessage.includes('not found') && !rawMessage.includes('Transaction not found') && !rawMessage.includes('invocation in')) {
+      return NextResponse.json({ error: rawMessage }, { status: 404 });
+    }
+    if (code === 'P2028' || code === 'P2024' || rawMessage.includes('Transaction API error')) {
+      return NextResponse.json(
+        { error: 'The database transaction timed out before completing. Please try again.' },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json(
+      { error: 'Failed to convert document to personal record. Please try again.' },
+      { status: 500 }
+    );
   }
 }

@@ -159,15 +159,17 @@ export async function processingTransaction<T>(
   fn: (tx: any) => Promise<T>
 ): Promise<T> {
   if (typeof prismaClient.$transaction === 'function') {
-    const maxAttempts = process.env.NODE_ENV === 'test' ? 3 : 5;
+    const isTest = process.env['NODE_ENV'] === 'test';
+    const maxAttempts = isTest ? 3 : 5;
+    const txOptions = isTest
+      ? { isolationLevel: 'Serializable' as const }
+      : { isolationLevel: 'Serializable' as const, maxWait: 10000, timeout: 20000 };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await (prismaClient as any).$transaction(async (tx: any) => fn(tx), {
-          isolationLevel: 'Serializable',
-        });
+        return await (prismaClient as any).$transaction(async (tx: any) => fn(tx), txOptions);
       } catch (error) {
         if ((error as { code?: string } | null)?.code === 'P2034' && attempt < maxAttempts) {
-          if (process.env.NODE_ENV !== 'test') {
+          if (!isTest) {
             await new Promise((r) => setTimeout(r, 40 * attempt + Math.floor(Math.random() * 80)));
           }
           continue;

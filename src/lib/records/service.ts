@@ -25,43 +25,70 @@ const DOCUMENT_SUMMARY_SELECT = {
   createdAt: true,
 } as const;
 
+export type RecordCreateOptions = {
+  verifiedDocumentIds?: string[];
+  verifiedRecordIds?: {
+    assetId?: string | null;
+    subscriptionId?: string | null;
+    billId?: string | null;
+    warrantyId?: string | null;
+  };
+};
+
 /**
  * Verify that all document IDs belong to the caller's organization and are not deleted.
  */
 export async function verifyTenantDocuments(
   organizationId: string,
   documentIds: string[],
-  db: Prisma.TransactionClient = prisma
+  db: Prisma.TransactionClient = prisma,
+  preverifiedIds: string[] = []
 ): Promise<string[]> {
   const uniqueIds = Array.from(new Set(documentIds.filter(Boolean)));
   if (uniqueIds.length === 0) return [];
 
+  const preverifiedSet = new Set(preverifiedIds);
+  const toVerify = uniqueIds.filter((id) => !preverifiedSet.has(id));
+  if (toVerify.length === 0) return uniqueIds;
+
   const found = await db.document.findMany({
     where: {
-      id: { in: uniqueIds },
+      id: { in: toVerify },
       organizationId,
       deletedAt: null,
     },
     select: { id: true },
   });
 
-  if (found.length !== uniqueIds.length) {
+  if (found.length !== toVerify.length) {
     throw new Error('One or more linked documents were not found in your vault');
   }
-  return found.map((d) => d.id);
+  return uniqueIds;
 }
 
 /**
  * Verify optional single related record ownership inside the organization.
  */
-async function verifyTenantOptionalDoc(organizationId: string, docId?: string | null, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+async function verifyTenantOptionalDoc(
+  organizationId: string,
+  docId?: string | null,
+  db: Prisma.TransactionClient = prisma,
+  preverifiedDocIds?: string[]
+): Promise<string | null> {
   if (!docId) return null;
+  if (preverifiedDocIds?.includes(docId)) return docId;
   const ids = await verifyTenantDocuments(organizationId, [docId], db);
   return ids[0] ?? null;
 }
 
-async function verifyTenantOptionalWarranty(organizationId: string, warrantyId?: string | null, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+async function verifyTenantOptionalWarranty(
+  organizationId: string,
+  warrantyId?: string | null,
+  db: Prisma.TransactionClient = prisma,
+  preverifiedWarrantyId?: string | null
+): Promise<string | null> {
   if (!warrantyId) return null;
+  if (preverifiedWarrantyId && warrantyId === preverifiedWarrantyId) return warrantyId;
   const found = await db.personalWarranty.findFirst({
     where: { id: warrantyId, organizationId },
     select: { id: true },
@@ -70,8 +97,14 @@ async function verifyTenantOptionalWarranty(organizationId: string, warrantyId?:
   return found.id;
 }
 
-async function verifyTenantOptionalAsset(organizationId: string, assetId?: string | null, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+async function verifyTenantOptionalAsset(
+  organizationId: string,
+  assetId?: string | null,
+  db: Prisma.TransactionClient = prisma,
+  preverifiedAssetId?: string | null
+): Promise<string | null> {
   if (!assetId) return null;
+  if (preverifiedAssetId && assetId === preverifiedAssetId) return assetId;
   const found = await db.lifeAsset.findFirst({
     where: { id: assetId, organizationId },
     select: { id: true },
@@ -80,8 +113,14 @@ async function verifyTenantOptionalAsset(organizationId: string, assetId?: strin
   return found.id;
 }
 
-async function verifyTenantOptionalSubscription(organizationId: string, subscriptionId?: string | null, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+async function verifyTenantOptionalSubscription(
+  organizationId: string,
+  subscriptionId?: string | null,
+  db: Prisma.TransactionClient = prisma,
+  preverifiedSubscriptionId?: string | null
+): Promise<string | null> {
   if (!subscriptionId) return null;
+  if (preverifiedSubscriptionId && subscriptionId === preverifiedSubscriptionId) return subscriptionId;
   const found = await db.personalSubscription.findFirst({
     where: { id: subscriptionId, organizationId },
     select: { id: true },
@@ -90,8 +129,14 @@ async function verifyTenantOptionalSubscription(organizationId: string, subscrip
   return found.id;
 }
 
-async function verifyTenantOptionalBill(organizationId: string, billId?: string | null, db: Prisma.TransactionClient = prisma): Promise<string | null> {
+async function verifyTenantOptionalBill(
+  organizationId: string,
+  billId?: string | null,
+  db: Prisma.TransactionClient = prisma,
+  preverifiedBillId?: string | null
+): Promise<string | null> {
   if (!billId) return null;
+  if (preverifiedBillId && billId === preverifiedBillId) return billId;
   const found = await db.personalBill.findFirst({
     where: { id: billId, organizationId },
     select: { id: true },
@@ -168,9 +213,15 @@ export async function createSubscription(
   organizationId: string,
   userId: string,
   data: z.infer<typeof CreateSubscriptionSchema>,
-  db: Prisma.TransactionClient = prisma
+  db: Prisma.TransactionClient = prisma,
+  options?: RecordCreateOptions
 ) {
-  const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds || [], db);
+  const validDocIds = await verifyTenantDocuments(
+    organizationId,
+    data.documentIds || [],
+    db,
+    options?.verifiedDocumentIds
+  );
   return db.personalSubscription.create({
     data: {
       organizationId,
@@ -318,9 +369,15 @@ export async function createBill(
   organizationId: string,
   userId: string,
   data: z.infer<typeof CreateBillSchema>,
-  db: Prisma.TransactionClient = prisma
+  db: Prisma.TransactionClient = prisma,
+  options?: RecordCreateOptions
 ) {
-  const validDocIds = await verifyTenantDocuments(organizationId, data.documentIds || [], db);
+  const validDocIds = await verifyTenantDocuments(
+    organizationId,
+    data.documentIds || [],
+    db,
+    options?.verifiedDocumentIds
+  );
   return db.personalBill.create({
     data: {
       organizationId,
@@ -481,9 +538,15 @@ export async function createWarranty(
   organizationId: string,
   userId: string,
   data: z.infer<typeof CreateWarrantySchema>,
-  db: Prisma.TransactionClient = prisma
+  db: Prisma.TransactionClient = prisma,
+  options?: RecordCreateOptions
 ) {
-  const receiptDocumentId = await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId, db);
+  const receiptDocumentId = await verifyTenantOptionalDoc(
+    organizationId,
+    data.receiptDocumentId,
+    db,
+    options?.verifiedDocumentIds
+  );
   const resolvedExpiry =
     data.expirationDate ?? computeWarrantyExpiration(data.purchaseDate, data.warrantyDuration);
 
@@ -636,10 +699,21 @@ export async function createAsset(
   organizationId: string,
   userId: string,
   data: z.infer<typeof CreateAssetSchema>,
-  db: Prisma.TransactionClient = prisma
+  db: Prisma.TransactionClient = prisma,
+  options?: RecordCreateOptions
 ) {
-  const receiptDocumentId = await verifyTenantOptionalDoc(organizationId, data.receiptDocumentId, db);
-  const warrantyId = await verifyTenantOptionalWarranty(organizationId, data.warrantyId, db);
+  const receiptDocumentId = await verifyTenantOptionalDoc(
+    organizationId,
+    data.receiptDocumentId,
+    db,
+    options?.verifiedDocumentIds
+  );
+  const warrantyId = await verifyTenantOptionalWarranty(
+    organizationId,
+    data.warrantyId,
+    db,
+    options?.verifiedRecordIds?.warrantyId
+  );
 
   return db.lifeAsset.create({
     data: {
@@ -815,15 +889,32 @@ export async function createImportantDate(
   userId: string,
   data: z.infer<typeof CreateImportantDateSchema>,
   db: Prisma.TransactionClient = prisma,
-  id?: string
+  id?: string,
+  options?: RecordCreateOptions
 ) {
-  const [documentId, assetId, subscriptionId, billId, warrantyId] = await Promise.all([
-    verifyTenantOptionalDoc(organizationId, data.documentId, db),
-    verifyTenantOptionalAsset(organizationId, data.assetId, db),
-    verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db),
-    verifyTenantOptionalBill(organizationId, data.billId, db),
-    verifyTenantOptionalWarranty(organizationId, data.warrantyId, db),
-  ]);
+  const verifiedDocs = options?.verifiedDocumentIds;
+  const verifiedRecs = options?.verifiedRecordIds;
+  let documentId: string | null;
+  let assetId: string | null;
+  let subscriptionId: string | null;
+  let billId: string | null;
+  let warrantyId: string | null;
+
+  if (db !== prisma) {
+    documentId = await verifyTenantOptionalDoc(organizationId, data.documentId, db, verifiedDocs);
+    assetId = await verifyTenantOptionalAsset(organizationId, data.assetId, db, verifiedRecs?.assetId);
+    subscriptionId = await verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db, verifiedRecs?.subscriptionId);
+    billId = await verifyTenantOptionalBill(organizationId, data.billId, db, verifiedRecs?.billId);
+    warrantyId = await verifyTenantOptionalWarranty(organizationId, data.warrantyId, db, verifiedRecs?.warrantyId);
+  } else {
+    [documentId, assetId, subscriptionId, billId, warrantyId] = await Promise.all([
+      verifyTenantOptionalDoc(organizationId, data.documentId, db, verifiedDocs),
+      verifyTenantOptionalAsset(organizationId, data.assetId, db, verifiedRecs?.assetId),
+      verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db, verifiedRecs?.subscriptionId),
+      verifyTenantOptionalBill(organizationId, data.billId, db, verifiedRecs?.billId),
+      verifyTenantOptionalWarranty(organizationId, data.warrantyId, db, verifiedRecs?.warrantyId),
+    ]);
+  }
 
   const reminderDate = computeReminderDate(data.dueDate, data.reminderLeadDays ?? 7);
 
@@ -872,13 +963,27 @@ export async function updateImportantDate(
   });
   if (!existing) return null;
 
-  const [documentId, assetId, subscriptionId, billId, warrantyId] = await Promise.all([
-    data.documentId !== undefined ? verifyTenantOptionalDoc(organizationId, data.documentId, db) : Promise.resolve(undefined),
-    data.assetId !== undefined ? verifyTenantOptionalAsset(organizationId, data.assetId, db) : Promise.resolve(undefined),
-    data.subscriptionId !== undefined ? verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db) : Promise.resolve(undefined),
-    data.billId !== undefined ? verifyTenantOptionalBill(organizationId, data.billId, db) : Promise.resolve(undefined),
-    data.warrantyId !== undefined ? verifyTenantOptionalWarranty(organizationId, data.warrantyId, db) : Promise.resolve(undefined),
-  ]);
+  let documentId: string | null | undefined;
+  let assetId: string | null | undefined;
+  let subscriptionId: string | null | undefined;
+  let billId: string | null | undefined;
+  let warrantyId: string | null | undefined;
+
+  if (db !== prisma) {
+    documentId = data.documentId !== undefined ? await verifyTenantOptionalDoc(organizationId, data.documentId, db) : undefined;
+    assetId = data.assetId !== undefined ? await verifyTenantOptionalAsset(organizationId, data.assetId, db) : undefined;
+    subscriptionId = data.subscriptionId !== undefined ? await verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db) : undefined;
+    billId = data.billId !== undefined ? await verifyTenantOptionalBill(organizationId, data.billId, db) : undefined;
+    warrantyId = data.warrantyId !== undefined ? await verifyTenantOptionalWarranty(organizationId, data.warrantyId, db) : undefined;
+  } else {
+    [documentId, assetId, subscriptionId, billId, warrantyId] = await Promise.all([
+      data.documentId !== undefined ? verifyTenantOptionalDoc(organizationId, data.documentId, db) : Promise.resolve(undefined),
+      data.assetId !== undefined ? verifyTenantOptionalAsset(organizationId, data.assetId, db) : Promise.resolve(undefined),
+      data.subscriptionId !== undefined ? verifyTenantOptionalSubscription(organizationId, data.subscriptionId, db) : Promise.resolve(undefined),
+      data.billId !== undefined ? verifyTenantOptionalBill(organizationId, data.billId, db) : Promise.resolve(undefined),
+      data.warrantyId !== undefined ? verifyTenantOptionalWarranty(organizationId, data.warrantyId, db) : Promise.resolve(undefined),
+    ]);
+  }
 
   const effectiveDueDate = data.dueDate ?? existing.dueDate;
   const effectiveLead = data.reminderLeadDays ?? existing.reminderLeadDays ?? 7;

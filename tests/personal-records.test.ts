@@ -695,7 +695,11 @@ describe('Lifekeeper Personal Records Module', () => {
           }),
         })
       );
-      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+      expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), {
+        isolationLevel: 'Serializable',
+        maxWait: 10000,
+        timeout: 20000,
+      });
       expect(prisma.document.update).toHaveBeenCalledTimes(1);
     });
   });
