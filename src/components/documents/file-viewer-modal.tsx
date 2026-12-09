@@ -45,6 +45,7 @@ const PDFViewer = dynamic(
 interface FileViewerModalProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  onCloseAutoFocus?: (event: Event) => void
   document: {
     id: string
     name: string
@@ -57,7 +58,7 @@ interface FileViewerModalProps {
   } | null
 }
 
-export function FileViewerModal({ open, onOpenChange, document }: FileViewerModalProps) {
+export function FileViewerModal({ open, onOpenChange, onCloseAutoFocus, document }: FileViewerModalProps) {
   const [error, setError] = useState<string | null>(null)
   const [imageZoom, setImageZoom] = useState(1.0)
   const [useIframeFallback, setUseIframeFallback] = useState(false)
@@ -136,7 +137,7 @@ export function FileViewerModal({ open, onOpenChange, document }: FileViewerModa
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent aria-describedby={undefined} className="flex h-[90dvh] w-[95vw] max-w-5xl flex-col overflow-hidden rounded-lg border-t-2 border-t-primary bg-card p-0">
+      <DialogContent aria-describedby={undefined} onCloseAutoFocus={onCloseAutoFocus} className="flex h-[90dvh] w-[95vw] max-w-5xl flex-col overflow-hidden rounded-lg border-t-2 border-t-primary bg-card p-0">
         {/* Header */}
         <DialogHeader className="flex-shrink-0 border-b border-border bg-background py-3.5 pl-4 pr-12">
           <div className="flex items-center justify-between gap-3">

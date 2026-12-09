@@ -9,6 +9,7 @@ jest.mock('@/lib/db', () => ({ prisma: {
   lifeEvidenceDocument: { findMany: jest.fn() },
 } }));
 jest.mock('@/lib/documents/processing-state', () => ({
+  ...jest.requireActual('@/lib/documents/processing-state'),
   processingTransaction: (client: unknown, run: (db: unknown) => unknown) => run(client),
 }));
 jest.mock('@/lib/storage/path-utils', () => ({ downloadFileWithFallback: jest.fn() }));
@@ -33,7 +34,7 @@ beforeEach(() => {
   jest.mocked(requirePack).mockResolvedValue(pack as never);
   jest.mocked(prisma.document.count).mockResolvedValue(1);
   jest.mocked(prisma.lifeEvidenceDocument.findMany).mockResolvedValue([{
-    documentId: document.id, document, purpose: 'POLICY', mode: 'ORIGINAL', sourceHash: originalDigest(fixture),
+    documentId: document.id, document, purpose: 'POLICY', mode: 'ORIGINAL', sourceHash: originalDigest(fixture), staleReason: null,
   }] as never);
 });
 
@@ -52,6 +53,9 @@ test.each(['pack revision', 'source revision'])('rejects an export if the %s cha
   storage.resolve({ data: new Blob([new Uint8Array(fixture)]), error: null, actualPath: document.filePath });
   await result;
   if (change === 'source revision') expect(prisma.document.count).toHaveBeenCalledWith({
-    where: { organizationId, deletedAt: null, OR: [{ id: document.id, updatedAt: document.updatedAt }] },
+    where: { organizationId, deletedAt: null, OR: [{
+      id: document.id, updatedAt: document.updatedAt,
+      evidenceSelections: { some: { organizationId, collectionId: scope.collectionId, staleReason: null } },
+    }] },
   });
 });

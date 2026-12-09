@@ -18,7 +18,7 @@ import { invalidateRecordProjections } from '@/lib/queries/record-projections';
 
 const endpoint = '/api/v1/records/evidence-packs';
 const base = '/records/evidence-packs';
-const packHref = (id: string) => `${base}?${new URLSearchParams({ collectionId: id })}` as const;
+const packHref = (id: string, source?: string) => `${base}?${new URLSearchParams({ collectionId: id, ...(source ? { source } : {}) })}` as const;
 const sectionStyle = 'min-w-0 space-y-4 rounded-lg border border-border bg-card p-4 sm:p-5';
 const fieldStyle = 'grid min-w-0 gap-1.5 text-sm';
 const selectStyle = 'h-10 min-w-0 w-full rounded-md border border-input bg-background px-2 text-sm';
@@ -52,7 +52,7 @@ function ErrorNote({ error }: { error: Error | null }) {
   return error && <p role="alert" className="text-sm text-destructive">{error.message}</p>;
 }
 
-function PackIndex({ identity }: { identity: string }) {
+function PackIndex({ identity, sourceId }: { identity: string; sourceId?: string }) {
   const router = useRouter();
   const cache = useQueryClient();
   const id = useRef<string | null>(null);
@@ -60,7 +60,7 @@ function PackIndex({ identity }: { identity: string }) {
   const create = useMutation({
     mutationFn: async (body: EvidenceChange) => readResponse<{ collectionId: string }>(await post(body)),
     onSuccess: async ({ collectionId }) => {
-      router.push(packHref(collectionId));
+      router.push(packHref(collectionId, sourceId));
       await cache.invalidateQueries({ queryKey: ['evidence-packs', identity] });
     },
   });
@@ -77,9 +77,10 @@ function PackIndex({ identity }: { identity: string }) {
     {list.data && <div className="grid gap-5 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:items-start">
       <section className={sectionStyle}>
         <h2 className="font-serif text-2xl">Saved packs</h2>
+        {sourceId && <p className={muted}>Choose a pack to review the document you opened.</p>}
         {list.data.packs.length === 0 ? <p className={muted}>Create a pack to start collecting evidence.</p> : <ul className="divide-y divide-border">
           {list.data.packs.map(pack => <li key={pack.collectionId} className="py-3">
-            <Link href={packHref(pack.collectionId)} className="font-medium underline underline-offset-4 [overflow-wrap:anywhere]">{pack.collection.label ?? 'Evidence pack'}</Link>
+            <Link href={packHref(pack.collectionId, sourceId)} className="font-medium underline underline-offset-4 [overflow-wrap:anywhere]">{pack.collection.label ?? 'Evidence pack'}</Link>
             <p className={muted}>{claimLabels[pack.kind]} · {pack.reviewed ? 'Narrative reviewed' : 'In preparation'}</p>
           </li>)}
         </ul>}
@@ -126,12 +127,14 @@ function RecordPicker({ identity, documentsOnly, onChoose, excluded, busy }: {
   </form>;
 }
 
-function SelectionEditor({ collectionId, revision, item, pending, onSave, onClose }: {
-  collectionId: string; revision: number; item: Choice; pending: boolean; onSave: (change: EvidenceChange) => void; onClose: () => void;
+function SelectionEditor({ collectionId, revision, item, incidentDate, pending, onSave, onClose }: {
+  collectionId: string; revision: number; item: Choice; incidentDate: string | null; pending: boolean;
+  onSave: (change: EvidenceChange) => void; onClose: () => void;
 }) {
   const [purpose, setPurpose] = useState(item.purpose);
   const [terms, setTerms] = useState('');
   const [preview, setPreview] = useState<Preview>();
+  const [incidentConfirmed, setIncidentConfirmed] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   useEffect(() => { heading.current?.focus(); }, []);
   const phrases = terms.split(/\r?\n/).map(term => term.trim()).filter(Boolean);
@@ -139,7 +142,8 @@ function SelectionEditor({ collectionId, revision, item, pending, onSave, onClos
     mutationFn: async (values: string[]) => readResponse<Preview>(await post({ operation: 'preview', collectionId, documentId: item.id, terms: values })),
     onSuccess: data => setPreview(data),
   });
-  const selection = { collectionId, revision, documentId: item.id, purpose };
+  const selection = { collectionId, revision, documentId: item.id, purpose, incidentConfirmed };
+  const needsIncidentConfirmation = purpose === 'POLICY' && Boolean(incidentDate);
   return <section aria-label="Evidence selection" className="space-y-4 rounded-lg border border-border bg-background p-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div className="min-w-0"><h3 ref={heading} tabIndex={-1} className="font-medium [overflow-wrap:anywhere]">{item.name}</h3>
@@ -149,6 +153,10 @@ function SelectionEditor({ collectionId, revision, item, pending, onSave, onClos
     <label className={fieldStyle}>Evidence category<select className={selectStyle} value={purpose} onChange={event => setPurpose(event.target.value as Purpose)}>
       {purposes.map(value => <option key={value} value={value}>{purposeLabels[value]}</option>)}
     </select></label>
+    {needsIncidentConfirmation && <label className="flex items-start gap-2 text-sm">
+      <input type="checkbox" className="mt-1" checked={incidentConfirmed} onChange={event => setIncidentConfirmed(event.target.checked)} />
+      I reviewed this policy for the incident on {incidentDate}.
+    </label>}
     <div className="space-y-2">
       <label className={fieldStyle}>Phrases to redact<Textarea rows={3} maxLength={4800} disabled={previewCopy.isPending} value={terms} onChange={event => {
         setTerms(event.target.value); setPreview(undefined); previewCopy.reset();
@@ -160,11 +168,11 @@ function SelectionEditor({ collectionId, revision, item, pending, onSave, onClos
     {preview && <div className="space-y-3">
       <p role="status" className={muted}>{preview.masked ? `${preview.masked} masked passage${preview.masked === 1 ? '' : 's'}` : 'No redaction applied'} · Text copy preview</p>
       <pre tabIndex={0} aria-label="Text copy preview" className="max-h-64 overflow-auto rounded border p-3 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{preview.text}</pre>
-      <Button size="sm" disabled={pending} onClick={() => onSave({ ...selection, operation: 'text-copy', terms: phrases, token: preview.token })}>
+      <Button size="sm" disabled={pending || (needsIncidentConfirmation && !incidentConfirmed)} onClick={() => onSave({ ...selection, operation: 'text-copy', terms: phrases, token: preview.token })}>
         {preview.masked ? 'Select redacted copy' : 'Select text copy'}
       </Button>
     </div>}
-    {item.hasOriginal !== false && <Button variant="outline" size="sm" disabled={pending} onClick={() => onSave({ ...selection, operation: 'original' })}>Select original unchanged</Button>}
+    {item.hasOriginal !== false && <Button variant="outline" size="sm" disabled={pending || (needsIncidentConfirmation && !incidentConfirmed)} onClick={() => onSave({ ...selection, operation: 'original' })}>Select original unchanged</Button>}
   </section>;
 }
 
@@ -233,7 +241,7 @@ function ExportPanel({ pack, busy }: { pack: Detail; busy: boolean }) {
   const [reviewed, setReviewed] = useState(false);
   const [includeNarrative, setIncludeNarrative] = useState(false);
   const [notice, setNotice] = useState('');
-  const docs = pack.documents.filter(row => row.available && !row.originalReviewRequired);
+  const docs = pack.documents.filter(row => row.available && !row.review.reason);
   const hasOriginals = docs.some(row => ids.includes(row.id) && row.mode === 'ORIGINAL');
   const run = useMutation({
     mutationFn: async () => {
@@ -270,17 +278,24 @@ function ExportPanel({ pack, busy }: { pack: Detail; busy: boolean }) {
   </section>;
 }
 
-function PackDetail({ identity, collectionId }: { identity: string; collectionId: string }) {
+function PackDetail({ identity, collectionId, sourceId }: { identity: string; collectionId: string; sourceId?: string }) {
   const cache = useQueryClient();
-  const [editing, setEditing] = useState<Choice>();
+  const [editing, setEditing] = useState<Choice | null>();
+  const [filter, setFilter] = useState<Purpose | null>(null);
   const [notice, setNotice] = useState('');
+  const returnFocus = useRef<HTMLElement>(null);
+  const listHeading = useRef<HTMLHeadingElement>(null);
   const key = ['evidence-packs', identity];
-  const query = useQuery({ queryKey: [...key, collectionId], gcTime: 0, staleTime: 0,
-    queryFn: ({ signal }) => request<Detail>(`${endpoint}?${new URLSearchParams({ collectionId })}`, signal) });
+  const query = useQuery({ queryKey: [...key, collectionId, sourceId], gcTime: 0, staleTime: 0,
+    queryFn: ({ signal }) => request<Detail>(`${endpoint}?${new URLSearchParams({ collectionId, ...(sourceId ? { source: sourceId } : {}) })}`, signal) });
+  function closeReview() {
+    setEditing(null);
+    requestAnimationFrame(() => (returnFocus.current?.isConnected ? returnFocus.current : listHeading.current)?.focus());
+  }
   const save = useMutation({
     mutationFn: async (input: EvidenceChange) => readResponse(await post(input)),
     onSuccess: async (_, input) => {
-      if (input.operation === 'text-copy' || input.operation === 'original') setEditing(undefined);
+      if (input.operation === 'text-copy' || input.operation === 'original') closeReview();
       setNotice(input.operation === 'remove' ? 'Selection removed.' : 'Evidence pack saved.');
       await cache.invalidateQueries({ queryKey: key });
     },
@@ -291,33 +306,49 @@ function PackDetail({ identity, collectionId }: { identity: string; collectionId
     onSuccess: async () => { setNotice('Context linked.'); await invalidateRecordProjections(cache); },
   });
   const pack = query.data;
+  const selected = editing === undefined ? pack?.reviewSource : editing;
   const busy = save.isPending || connect.isPending;
   const progress = pack?.checklist.filter(item => item.ready).length ?? 0;
   return <div className="space-y-5">
-    <Link href={base} className="inline-flex items-center gap-2 text-sm text-muted-foreground"><ArrowLeft aria-hidden="true" className="size-4" /> Evidence Packs</Link>
+    <Link href={sourceId ? `${base}?${new URLSearchParams({ source: sourceId })}` : base} className="inline-flex items-center gap-2 text-sm text-muted-foreground"><ArrowLeft aria-hidden="true" className="size-4" /> Evidence Packs</Link>
     {query.isPending && <p role="status" className={muted}>Loading evidence pack…</p>}
     <ErrorNote error={query.error} />
+    {sourceId && pack && !pack.reviewSource && <p role="alert" className={muted}>The requested document is unavailable in this workspace.</p>}
     {pack && <>
       <header className="archive-page-heading"><div className="min-w-0"><p>{claimLabels[pack.kind]}</p><h1 className="[overflow-wrap:anywhere]">{pack.title}</h1></div>
         <Button asChild variant="outline"><Link href={graphHref({ kind: 'EVIDENCE_COLLECTION', id: collectionId })}>View connections</Link></Button>
       </header>
+      <form key={pack.incidentDate ?? 'none'} aria-label="Incident date" className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault();
+        const date = String(new FormData(event.currentTarget).get('incidentDate') || '');
+        save.mutate({ operation: 'incident-date', collectionId, revision: pack.revision, date: date || null });
+      }}>
+        <label className={fieldStyle}>Incident date<Input name="incidentDate" type="date" defaultValue={pack.incidentDate ?? ''} readOnly={!pack.canWrite} /></label>
+        {pack.canWrite && <Button type="submit" size="sm" variant="outline" disabled={busy}>Save incident date</Button>}
+      </form>
       <div role="status" className={muted}>{notice}</div><ErrorNote error={save.error ?? connect.error} />
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-5">
           <section className={sectionStyle} aria-labelledby="select-evidence-title">
-            <div className="flex items-center gap-2"><FileText aria-hidden="true" className="size-5" /><h2 id="select-evidence-title" className="font-serif text-2xl">Evidence selection</h2></div>
-            {pack.documents.length > 0 && <ul className="divide-y divide-border">{pack.documents.map(row => <li key={row.id} className="space-y-1 py-3">
+            <div className="flex items-center gap-2"><FileText aria-hidden="true" className="size-5" /><h2 ref={listHeading} tabIndex={-1} id="select-evidence-title" className="font-serif text-2xl">Evidence selection</h2></div>
+            {filter && <Button size="sm" variant="ghost" onClick={() => setFilter(null)}>Show all selections</Button>}
+            {filter && !pack.documents.some(row => row.purpose === filter) && <p className={muted}>No selection for {purposeLabels[filter].toLowerCase()}.</p>}
+            {pack.documents.length > 0 && <ul className="divide-y divide-border">{pack.documents.filter(row => !filter || row.purpose === filter).map(row => <li key={row.id} className="space-y-1 py-3">
               {row.available ? <SourceLink item={{ id: row.id, kind: 'DOCUMENT', label: row.name }} /> : <p>{row.name} · Unavailable</p>}
               <p className={muted}>{purposeLabels[row.purpose]} · {row.mode === 'ORIGINAL' ? 'Original' : row.masked ? 'Redacted text copy' : 'Text copy'}</p>
-              {row.available && row.originalReviewRequired && <p className={muted}>Review and reselect the original to include it in an export.</p>}
-              {row.available && row.mode === 'TEXT_COPY' && <ReadSavedCopy key={pack.revision} collectionId={collectionId} documentId={row.id} />}
+              {row.available && row.review.reason && <p className="text-sm text-primary"><strong>Needs review.</strong>{' '}
+                {row.originalReviewRequired ? 'Review and reselect the original to include it in an export.' : row.review.message}</p>}
+              {row.available && !row.review.reason && <p className={muted}>Ready to include</p>}
+              {row.review.term && <p className={muted}>Recorded term {row.review.term.start} to {row.review.term.end}</p>}
+              {row.available && row.mode === 'ORIGINAL' && <a className="text-sm underline underline-offset-4" href={`/api/v1/documents/${encodeURIComponent(row.id)}/download${row.review.term?.startSpan?.page ? `#page=${row.review.term.startSpan.page}` : ''}`} target="_blank" rel="noreferrer">Preview original</a>}
+              {row.available && !row.review.reason && row.mode === 'TEXT_COPY' && <ReadSavedCopy key={pack.revision} collectionId={collectionId} documentId={row.id} />}
               {pack.canWrite && <div className="flex flex-wrap gap-2">
-                {row.available && <Button size="sm" variant="outline" onClick={() => setEditing(row)}>Review selection</Button>}
+                {row.available && <Button size="sm" variant="outline" onClick={event => { returnFocus.current = event.currentTarget; setEditing(row); }}>Review selection</Button>}
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => save.mutate({ operation: 'remove', collectionId, revision: pack.revision, documentId: row.id })}>Remove selection</Button>
               </div>}
             </li>)}</ul>}
-            {pack.canWrite && editing && <SelectionEditor key={editing.id} collectionId={collectionId} revision={pack.revision} item={editing} pending={busy}
-              onSave={input => save.mutate(input)} onClose={() => setEditing(undefined)} />}
+            {pack.canWrite && selected && <SelectionEditor key={selected.id + ':' + pack.incidentDate} collectionId={collectionId} revision={pack.revision} incidentDate={pack.incidentDate} item={selected} pending={busy}
+              onSave={input => save.mutate(input)} onClose={closeReview} />}
             {pack.suggestions.length > 0 && <div className="space-y-3"><h3 className="font-medium">Suggested evidence</h3><ul className="space-y-4">
               {pack.suggestions.map(row => <li key={row.id} className="space-y-1 border-l border-border pl-3">
                 <SourceLink item={{ id: row.id, kind: 'DOCUMENT', label: row.name }} />
@@ -338,7 +369,9 @@ function PackDetail({ identity, collectionId }: { identity: string; collectionId
             <Progress aria-label="Evidence checklist progress" value={100 * progress / pack.checklist.length} />
             <p className={muted}>{progress} of {pack.checklist.length} suggested categories selected</p>
             <ul className="space-y-2">{pack.checklist.map(item => <li key={item.purpose} className="flex flex-wrap justify-between gap-2 text-sm">
-              {purposeLabels[item.purpose]} <Badge variant="outline">{item.ready ? 'Selected' : 'Missing'}</Badge>
+              <button type="button" aria-pressed={filter === item.purpose} className="min-h-9 text-left underline-offset-4 hover:underline"
+                onClick={() => { setFilter(filter === item.purpose ? null : item.purpose); listHeading.current?.focus(); }}>{purposeLabels[item.purpose]}</button>
+              <Badge variant="outline">{item.ready ? 'Ready' : pack.documents.some(row => row.purpose === item.purpose) ? 'Needs review' : 'Missing'}</Badge>
             </li>)}</ul>
           </section>
           <section className={sectionStyle}>
@@ -355,11 +388,11 @@ function PackDetail({ identity, collectionId }: { identity: string; collectionId
   </div>;
 }
 
-export function EvidenceWorkspace({ collectionId }: { collectionId?: string }) {
+export function EvidenceWorkspace({ collectionId, sourceId }: { collectionId?: string; sourceId?: string }) {
   const { isLoaded, userId, orgId } = useAuth();
   if (!isLoaded || !userId) return null;
   const identity = `${userId}:${orgId ?? 'personal'}`;
   return <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
-    {collectionId ? <PackDetail key={`${identity}:${collectionId}`} identity={identity} collectionId={collectionId} /> : <PackIndex key={identity} identity={identity} />}
+    {collectionId ? <PackDetail key={`${identity}:${collectionId}:${sourceId ?? ''}`} identity={identity} collectionId={collectionId} sourceId={sourceId} /> : <PackIndex key={identity} identity={identity} sourceId={sourceId} />}
   </main>;
 }

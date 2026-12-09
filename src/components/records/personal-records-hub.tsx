@@ -70,7 +70,7 @@ const EMPTY_SUMMARY: RecordsSummaryData = {
 
 const VALID_TABS: RecordsTab[] = ['assets', 'warranties', 'bills', 'subscriptions', 'dates']
 
-export function PersonalRecordsHub() {
+export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode }) {
   const { isLoaded, userId } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -130,7 +130,7 @@ export function PersonalRecordsHub() {
 
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
           <Button asChild variant="outline" size="sm" className="gap-1.5 h-9 text-xs">
-            <Link href="/records/insights"><ScanSearch className="size-3.5" aria-hidden="true" /> Review insights</Link>
+            <Link href="/records/actions?view=review"><ScanSearch className="size-3.5" aria-hidden="true" /> Review actions</Link>
           </Button>
           <Button
             variant="outline"
@@ -170,6 +170,7 @@ export function PersonalRecordsHub() {
           ))}
         </dl>
       )}
+      {timeline}
       {/* Unified Domain Tabs */}
       <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-5">
         <TabsList variant="underline" className="h-auto w-full flex-wrap justify-start gap-x-5 gap-y-0 border-b border-border">

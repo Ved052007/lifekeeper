@@ -2,6 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
+import Image from "next/image"
 import {
   ShieldCheck,
   HeartPulse,
@@ -11,7 +12,6 @@ import {
   Sparkles,
   Lock,
   ArrowRight,
-  CheckCircle2,
   ChevronRight,
 } from "lucide-react"
 
@@ -93,125 +93,34 @@ export function LandingPageClient() {
       </header>
 
       <main id="public-content" tabIndex={-1} className="scroll-mt-16">
-      {/* Hero Section */}
-      <section className="relative pt-20 pb-16 md:pt-28 md:pb-24 border-b border-border/80">
-        <div className="container max-w-5xl text-center space-y-6">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-forest">
-            Personal Life Administration
-          </p>
-
-          <h1 className="font-serif text-5xl sm:text-6xl md:text-7xl font-normal tracking-tight text-foreground max-w-4xl mx-auto leading-[1.08]">
-            Your life, organized and understood.
-          </h1>
-
-          <p className="text-muted-foreground text-base sm:text-lg max-w-2xl mx-auto font-sans leading-relaxed">
-            A single, secure vault for the documents that define your existence: insurance policies, medical histories, estate plans, and property deeds.
-          </p>
-
-          <div className="flex flex-wrap items-center justify-center gap-3.5 pt-3">
-            <Button asChild variant="forest" size="lg" className="h-11 gap-2 px-6">
+      <section id="vault" className="border-b border-border/80 py-12 sm:py-20 lg:py-24 scroll-mt-16">
+        <div className="container grid max-w-7xl items-center gap-10 lg:grid-cols-[minmax(0,0.82fr)_minmax(0,1fr)] lg:gap-14">
+          <div className="min-w-0 space-y-6">
+            <h1 className="max-w-[15ch] font-serif text-4xl font-normal leading-[1.04] tracking-tight sm:text-6xl xl:text-7xl">
+              Your life, organized and understood.
+            </h1>
+            <p className="max-w-lg text-base leading-relaxed text-muted-foreground sm:text-lg">
+              Keep important documents in one place. Review the passage that sets a deadline, then save a reminder you can trace back to the source.
+            </p>
+            <Button asChild size="lg" className="min-h-11 gap-2 px-6">
               <Link href={{ pathname: "/sign-up" }}>
-                <span>Create Personal Vault</span>
-                <ArrowRight className="size-4" aria-hidden="true" />
+                Create your vault <ArrowRight className="size-4" aria-hidden="true" />
               </Link>
             </Button>
-            <Button asChild variant="outline" size="lg" className="h-11 px-6">
-              <Link href={{ pathname: "/sign-in" }}>Sign In to Vault</Link>
-            </Button>
-          </div>
-
-          {/* Vault privacy and review controls */}
-          <div id="security" className="pt-8 flex flex-wrap items-center justify-center gap-x-7 gap-y-3 text-xs text-muted-foreground scroll-mt-24">
-            <span className="flex items-center gap-1.5">
-              <Lock className="size-3.5 text-forest" />
-              Private document storage
-            </span>
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck className="size-3.5 text-forest" />
-              Workspace access controls
-            </span>
-            <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="size-3.5 text-forest" />
-              Review extracted details
-            </span>
-          </div>
-        </div>
-      </section>
-
-      {/* Interactive Vault Preview Section */}
-      <section id="vault" className="py-16 md:py-24 border-b border-border/80 bg-card scroll-mt-16">
-        <div className="container max-w-5xl space-y-10">
-          <div className="text-center space-y-2.5">
-            <p className="editorial-tag">The Lifekeeper Vault</p>
-            <h2 className="font-serif text-3xl sm:text-4xl font-normal text-foreground">
-              Built for clarity, permanence, and calm.
-            </h2>
-            <p className="text-sm text-muted-foreground max-w-lg mx-auto">
-              Every document is parsed, organized into semantic life domains, and queryable in seconds.
-            </p>
-          </div>
-
-          {/* Interactive Vault Frame */}
-          <div className="rounded-xl border border-border bg-background shadow-elevated overflow-hidden">
-            {/* Header Mockup */}
-            <div className="bg-card border-b border-border px-4 py-3 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="size-2.5 rounded-full bg-border shrink-0" />
-                <span className="size-2.5 rounded-full bg-border shrink-0" />
-                <span className="size-2.5 rounded-full bg-border shrink-0" />
-                <span className="text-xs font-mono text-muted-foreground ml-2 truncate">
-                  vault.lifekeeper.internal/overview
-                </span>
-              </div>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-forest shrink-0">
-                <span className="size-1.5 rounded-full bg-forest" />
-                Vault Synced
-              </span>
-            </div>
-
-            {/* Content Mockup Grid */}
-            <div className="p-5 sm:p-7 space-y-5">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 rounded-xl bg-card border border-border shadow-subtle space-y-2">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Insurance Coverage</span>
-                    <ShieldCheck className="size-4 text-forest" />
-                  </div>
-                  <p className="font-serif text-2xl font-normal text-foreground tabular-nums">$1,250,000</p>
-                  <p className="text-[11px] text-muted-foreground">Across 4 active policies</p>
-                </div>
-
-                <div className="p-4 rounded-xl bg-card border border-border shadow-subtle space-y-2">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Next Critical Date</span>
-                    <span className="text-[11px] font-medium text-terracotta tabular-nums">In 18 Days</span>
-                  </div>
-                  <p className="font-serif text-2xl font-normal text-foreground">Auto Policy Renewal</p>
-                  <p className="text-[11px] text-muted-foreground">Geico Policy #GE-91024</p>
-                </div>
-
-                <div className="p-4 rounded-xl bg-card border border-border shadow-subtle space-y-2">
-                  <div className="flex items-center justify-between text-xs text-muted-foreground">
-                    <span>Vault Capacity</span>
-                    <span className="font-mono text-xs text-forest tabular-nums">24%</span>
-                  </div>
-                  <p className="font-serif text-2xl font-normal text-foreground tabular-nums">142 Documents</p>
-                  <p className="text-[11px] text-muted-foreground">2.4 GB of storage used</p>
-                </div>
-              </div>
-
-              {/* Sample AI synthesis bubble */}
-              <div id="assistant" className="p-4 rounded-xl bg-sage/40 border border-forest/20 flex items-start gap-3">
-                <Sparkles className="size-4 text-forest shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-forest">AI Life Synthesis Engine</p>
-                  <p className="text-xs text-foreground leading-relaxed">
-                    &ldquo;You have dental cleanings scheduled for Oct 24th, your homeowners insurance renewal is due in 38 days, and your passport expires in 7 months. Would you like me to prepare the passport renewal checklist?&rdquo;
-                  </p>
-                </div>
-              </div>
+            <div id="security" className="flex flex-wrap gap-x-5 gap-y-2 border-t border-border pt-4 text-sm text-muted-foreground scroll-mt-24">
+              <span className="flex items-center gap-1.5"><Lock className="size-4" aria-hidden="true" /> Private storage</span>
+              <span className="flex items-center gap-1.5"><ShieldCheck className="size-4" aria-hidden="true" /> Workspace access controls</span>
             </div>
           </div>
+          <figure id="assistant" className="min-w-0 overflow-hidden rounded-lg border border-border bg-card scroll-mt-24">
+            <Image src="/images/evolution/policy-reminder.webp" width={1050} height={700} unoptimized
+              loading="eager" fetchPriority="high" alt="A highlighted renewal clause on a sample vehicle policy connects to a calendar card."
+              className="block h-auto w-full bg-[#f4f0e8]" />
+            <figcaption className="border-t border-border px-4 py-3 text-sm sm:px-5">
+              <p className="font-medium">From a vehicle policy to a renewal reminder</p>
+              <p className="mt-1 text-muted-foreground">Upload the policy, review its renewal date, and confirm the reminder.</p>
+            </figcaption>
+          </figure>
         </div>
       </section>
 

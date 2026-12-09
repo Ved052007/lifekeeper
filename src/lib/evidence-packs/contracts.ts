@@ -45,7 +45,7 @@ export const timelineSchema = z.array(z.object({ date, description: z.string().t
 export type Timeline = z.infer<typeof timelineSchema>;
 const revision = z.number().int().min(0).max(2147483646);
 const version = z.object({ collectionId: claimId, revision });
-const selection = version.extend({ documentId: evidenceId, purpose: z.enum(purposes) });
+const selection = version.extend({ documentId: evidenceId, purpose: z.enum(purposes), incidentConfirmed: z.boolean().optional() });
 const terms = z.array(z.string().trim().min(1).max(240)).max(20);
 export const previewToken = z.string().regex(/^[a-f0-9]{64}$/);
 
@@ -53,6 +53,7 @@ export const evidenceChange = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('create'), collectionId: claimId, kind: z.enum(claimKinds), title: z.string().trim().min(1).max(160) }).strict(),
   version.extend({ operation: z.literal('details'), overview: z.string().trim().max(4000), notes: z.string().trim().max(6000),
     draft: z.string().trim().max(6000), timeline: timelineSchema, reviewed: z.boolean() }).strict(),
+  version.extend({ operation: z.literal('incident-date'), date: date.nullable() }).strict(),
   selection.extend({ operation: z.literal('original') }).strict(),
   selection.extend({ operation: z.literal('text-copy'), terms, token: previewToken }).strict(),
   version.extend({ operation: z.literal('remove'), documentId: evidenceId }).strict(),

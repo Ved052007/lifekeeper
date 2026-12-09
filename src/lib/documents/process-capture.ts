@@ -8,6 +8,7 @@ import { captureHash } from './capture';
 import { captureEvidence } from './capture-evidence';
 import { claimCapture, deferCapture, failCapture } from './capture-jobs';
 import { jsonObject, processingSnapshot, processingTransaction, processingTransition } from './processing-state';
+import { markCaptureChange } from '@/lib/evidence-packs/review';
 
 export async function processCapturedDocument(runId: string, organizationId: string, documentId: string) {
   const claimed = await claimCapture(runId, organizationId, documentId);
@@ -72,6 +73,7 @@ export async function processCapturedDocument(runId: string, organizationId: str
         processing: processingTransition(processing, success ? 'COMPLETED' : 'FAILED', success ? null : message,
           { currentStep: success ? 'Ready to review' : 'Extraction failed' }) as Prisma.InputJsonValue,
       } });
+      await markCaptureChange(tx, organizationId, documentId);
       return { status: success ? 'ready' : 'unreadable' };
     });
   } catch {

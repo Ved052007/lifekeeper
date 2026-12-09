@@ -6,6 +6,7 @@ import { claimLabels, evidenceChecklist, purposeLabels, timelineSchema, type Evi
 import { active, collectionKey, requirePack, savedCopy, selectedDocument } from './service';
 import { EvidenceError, literalPattern } from './redaction';
 import { archiveLimit, originalDigest, readOriginalBytes } from './original';
+import { dayOf, inspectSelections, reviewMessages } from './review';
 
 const extensions = new Map(Object.entries({
   'application/pdf': 'pdf', 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif',
@@ -22,7 +23,8 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
     if (selected.length !== input.documentIds.length) throw new EvidenceError('A selected file has been removed or is unavailable.', 409);
     const originals = selected.filter(row => row.mode === 'ORIGINAL');
     if (originals.length && !input.originalsReviewed) throw new EvidenceError('Review the selected original files before export.', 422);
-    if (originals.some(row => !row.sourceHash)) throw new EvidenceError('Review and reselect the original to verify its bytes before exporting.', 409);
+    const blocked = (await inspectSelections(db, organizationId, selected, dayOf(pack.incidentDate))).find(row => row.reason);
+    if (blocked?.reason) throw new EvidenceError(reviewMessages[blocked.reason], 409);
     if (input.includeNarrative && !pack.reviewed) throw new EvidenceError('Review the case narrative before including it.', 422);
     if (originals.reduce((sum, row) => sum + row.document.size, 0) > archiveLimit) throw new EvidenceError('Select fewer files to keep the package below 32 MiB.', 413);
     const copies = new Map<string, Awaited<ReturnType<typeof savedCopy>>>();
@@ -54,8 +56,14 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
       zip.file(archivePath, safe, options);
       size += Buffer.byteLength(safe);
     } else {
-      const bytes = await readOriginalBytes(row.document, organizationId);
+      const bytes = await readOriginalBytes(row.document, organizationId).catch(async error => {
+        if (error instanceof EvidenceError && error.status === 422) {
+          await markOriginal(row.documentId, row.sourceHash, 'original-unavailable');
+        }
+        throw error;
+      });
       if (originalDigest(bytes) !== row.sourceHash) {
+        await markOriginal(row.documentId, row.sourceHash, 'original-changed');
         throw new EvidenceError('A selected original changed in storage. Review the source again before exporting.', 409);
       }
       archivePath = `evidence/${number}-original.${extensions.get(row.document.mimeType.toLowerCase()) ?? 'bin'}`;
@@ -84,9 +92,20 @@ export async function exportEvidence(organizationId: string, input: Extract<Evid
     const latest = await requirePack(db, organizationId, input.collectionId);
     if (latest.revision !== input.revision) throw new EvidenceError('The evidence pack changed. Review the latest selections.', 409);
     const count = await db.document.count({
-      where: { organizationId, ...active, OR: selected.map(({ document }) => ({ id: document.id, updatedAt: document.updatedAt })) },
+      where: { organizationId, ...active, OR: selected.map(({ document, staleReason }) => ({
+        id: document.id, updatedAt: document.updatedAt,
+        evidenceSelections: { some: { ...collectionKey(organizationId, input.collectionId), staleReason } },
+      })) },
     });
     if (count !== selected.length) throw new EvidenceError('A selected source changed while preparing export. Review the latest selections.', 409);
   });
   return archive;
+
+  async function markOriginal(documentId: string, sourceHash: string | null, staleReason: string) {
+    await prisma.lifeEvidenceDocument.updateMany({
+      where: { ...collectionKey(organizationId, input.collectionId), documentId, mode: 'ORIGINAL', sourceHash,
+        pack: { revision: input.revision } },
+      data: { staleReason },
+    });
+  }
 }

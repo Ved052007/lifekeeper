@@ -1,6 +1,7 @@
 'use client'
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react'
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
+import Image from 'next/image'
 import { useSearchParams } from 'next/navigation'
 import { useAuth } from '@clerk/nextjs'
 import {
@@ -87,6 +88,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
   const [selectedTag, setSelectedTag] = useState<string | null>(null)
   const [sortOption, setSortOption] = useState('newest')
   const [showArchived, setShowArchived] = useState(false)
+  const hasFilters = Boolean(searchQuery || selectedCategory !== 'ALL' || selectedFolderId || selectedTag)
   const [prevSignedIn, setPrevSignedIn] = useState<boolean | null>(null)
 
   // Pagination & Debounced Search
@@ -129,6 +131,13 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
   const [docToEdit, setDocToEdit] = useState<DocumentItem | null>(null)
   const [docToDelete, setDocToDelete] = useState<DocumentItem | null>(null)
   const [docToPreview, setDocToPreview] = useState<DocumentItem | null>(null)
+  const previewTrigger = useRef<HTMLElement | null>(null)
+  const searchField = useRef<HTMLInputElement>(null)
+
+  function openPreview(row: DocumentItem) {
+    previewTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setDocToPreview(row)
+  }
 
   // Debounce search query changes
   useEffect(() => {
@@ -522,7 +531,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
               <VaultDocumentCard
                 key={`recent-${doc.id}`}
                 document={doc}
-                onPreview={setDocToPreview}
+                onPreview={openPreview}
                 onEdit={setDocToEdit}
                 onMove={setDocToMove}
                 onArchive={handleArchive}
@@ -543,6 +552,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
               type="text"
               aria-label="Search documents" placeholder="Search by name, content or notes"
               value={searchQuery}
+              ref={searchField}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="h-11 border-input bg-card pl-9 pr-8 text-sm"
             />
@@ -657,27 +667,36 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
           variant="card"
         />
       ) : documents.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border bg-card p-7 text-center">
+        !showArchived && !hasFilters && currentPage === 1 ? (
+          <section className="grid items-center overflow-hidden rounded-lg border border-border bg-card md:grid-cols-2">
+            <div className="space-y-4 p-6 sm:p-9">
+              <h3 className="font-serif text-2xl">Add your first document</h3>
+              <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
+                Start with a policy, receipt or warranty. You can review extracted details and keep the original together with any records you create.
+              </p>
+              <Button variant="forest" onClick={() => setIsUploadOpen(true)}>
+                <Upload aria-hidden="true" /> Upload document
+              </Button>
+            </div>
+            <Image src="/images/evolution/archive-documents.webp" width={750} height={500} unoptimized
+              alt="A sample policy, an itemized receipt and a warranty booklet."
+              className="block h-auto w-full self-stretch bg-[#f4f0e8] object-cover" />
+          </section>
+        ) : <div className="rounded-lg border border-dashed border-border bg-card p-7 text-center">
           <div className="w-12 h-12 rounded-xl bg-sage/60 border border-border/60 flex items-center justify-center text-forest mx-auto mb-4">
             <FileText className="h-5 w-5" />
           </div>
           <h3 className="font-serif text-xl font-normal text-foreground mb-1.5">
-            {showArchived
-              ? 'Archive is empty'
-              : searchQuery || selectedCategory !== 'ALL' || selectedFolderId
-              ? 'No matching documents found'
-              : 'Your vault is waiting'}
+            {showArchived ? 'Archive is empty' : 'No matching documents found'}
           </h3>
           <p className="text-xs text-muted-foreground max-w-md mx-auto mb-6 leading-relaxed">
             {showArchived
               ? 'No archived documents in your vault trash.'
-              : searchQuery || selectedCategory !== 'ALL' || selectedFolderId
-              ? 'Try resetting your category or search query to find what you are looking for.'
-              : 'Upload your auto insurance, deed, passport, health record, or warranties to keep them organized and accessible.'}
+              : 'Clear your filters or return to the first page to see more documents.'}
           </p>
           {!showArchived && (
             <div className="flex flex-wrap items-center justify-center gap-2.5">
-              {(searchQuery || selectedCategory !== 'ALL' || selectedFolderId) && (
+              {hasFilters && (
                 <Button
                   variant="outline"
                   size="sm"
@@ -705,7 +724,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
             <VaultDocumentCard
               key={doc.id}
               document={doc}
-              onPreview={setDocToPreview}
+              onPreview={openPreview}
               onEdit={setDocToEdit}
               onMove={setDocToMove}
               onArchive={handleArchive}
@@ -717,7 +736,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
       ) : (
         <VaultDocumentTable
           documents={documents}
-          onPreview={setDocToPreview}
+          onPreview={openPreview}
           onEdit={setDocToEdit}
           onMove={setDocToMove}
           onArchive={handleArchive}
@@ -846,6 +865,13 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
         <FileViewerModal
           open={!!docToPreview}
           onOpenChange={(open) => !open && setDocToPreview(null)}
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            const trigger = previewTrigger.current
+            const target = trigger?.isConnected && trigger !== document.body ? trigger : searchField.current
+            target?.focus()
+            previewTrigger.current = null
+          }}
           document={docToPreview}
         />
       )}

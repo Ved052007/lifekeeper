@@ -54,6 +54,17 @@ try {
       assert.ok(chunk, 'Landing references a JavaScript chunk');
       assert.match((await probe(chunk, 200)).headers.get('content-type'), /javascript/);
       assert.equal((await probe('/site.webmanifest', 200)).body.length, statSync(path.join(project, 'public', 'site.webmanifest')).size);
+      if (existsSync(path.join(project, 'public/images/evolution/policy-reminder.webp'))) {
+        assert.match(html, /From a vehicle policy to a renewal reminder/);
+        for (const asset of ['policy-reminder.webp', 'archive-documents.webp']) {
+          const resource = '/images/evolution/' + asset;
+          const actual = await probe(resource, 200);
+          assert.match(actual.headers.get('content-type'), /image\/webp/);
+          assert.deepEqual(actual.body, readFileSync(path.join(project, 'public', resource)));
+        }
+        await probe('/records/actions', 307);
+        await probe('/records', 307);
+      }
       for (let sample = 0; sample < 3; sample++) await probe('/', 200);
     },
     async () => {

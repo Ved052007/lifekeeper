@@ -1,8 +1,9 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import type { Route } from 'next';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '@clerk/nextjs';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, CalendarDays, ChevronDown, RefreshCw } from 'lucide-react';
@@ -83,7 +84,7 @@ function ActionRow({ item, today, canWrite, busy, onAction }: {
 
   return <li className="border-b border-border last:border-0">
     <details>
-      <summary className="group grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-start gap-3 px-4 py-4 hover:bg-muted/40 focus-visible:outline-2 [&::-webkit-details-marker]:hidden sm:px-5">
+      <summary data-action-id={item.id} className="group grid cursor-pointer list-none grid-cols-[minmax(0,1fr)_auto] items-start gap-3 px-4 py-4 hover:bg-muted/40 focus-visible:outline-2 [&::-webkit-details-marker]:hidden sm:px-5">
         <span className="min-w-0 space-y-1.5">
           <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <span className="break-words font-medium">{item.title}</span>
@@ -134,8 +135,12 @@ function ActionRow({ item, today, canWrite, busy, onAction }: {
 }
 
 function Workspace({ identity }: { identity: string }) {
-  const [view, setView] = useState<ActionView>('today');
-  const [page, setPage] = useState(0);
+  const params = useSearchParams();
+  const view = views.find(value => value === params.get('view')) ?? 'today';
+  const requestedPage = Number(params.get('page'));
+  const page = Number.isInteger(requestedPage) && requestedPage >= 0 && requestedPage <= 1000 ? requestedPage : 0;
+  const list = useRef<HTMLUListElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
   const [message, setMessage] = useState('');
   const [undo, setUndo] = useState<ActionMutation | null>(null);
   const client = useQueryClient();
@@ -150,16 +155,28 @@ function Workspace({ identity }: { identity: string }) {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
     }),
     onSuccess: async (result, { input, undoable }) => {
+      const before = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-action-id]') ?? []);
+      const previousIndex = Math.max(0, before.findIndex(item => item.dataset.actionId === input.id));
       setMessage(feedback[input.operation]);
       setUndo(undoable && result.version ? { id: input.id, operation: 'reopen', version: result.version } : null);
       await invalidateRecordProjections(client);
+      requestAnimationFrame(() => {
+        const rows = Array.from(list.current?.querySelectorAll<HTMLElement>('[data-action-id]') ?? []);
+        const target = rows.find(item => item.dataset.actionId === input.id) ?? rows[Math.min(previousIndex, rows.length - 1)];
+        (target ?? title.current)?.focus();
+      });
     },
     onError: () => { void client.invalidateQueries({ queryKey: key }); },
   });
   const data = query.data;
-  function choose(next: ActionView) {
-    setView(next);
-    setPage(0);
+  function choose(next: ActionView, nextPage = 0) {
+    if (next === view && nextPage === page) return;
+    const url = new URL(window.location.href);
+    if (next === 'today') url.searchParams.delete('view');
+    else url.searchParams.set('view', next);
+    if (nextPage === 0) url.searchParams.delete('page');
+    else url.searchParams.set('page', String(nextPage));
+    if (url.href !== window.location.href) window.history.pushState(null, '', url);
   }
   function submit(item: ActionItem, operation: ActionMutation['operation'], date?: string) {
     write.mutate({
@@ -170,8 +187,13 @@ function Workspace({ identity }: { identity: string }) {
   return <section className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-6 lg:px-8" aria-labelledby="action-center-title">
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div>
-        <h1 id="action-center-title" className="font-serif text-4xl">Action Center</h1>
+        <h1 id="action-center-title" ref={title} tabIndex={-1} className="font-serif text-4xl">Needs attention</h1>
         <p className="mt-1.5 text-sm text-muted-foreground">Deadlines, reviews, and follow-ups from your records.</p>
+        <nav aria-label="Related views" className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-sm">
+          <Link className="underline underline-offset-4" href="/dashboard">Overview</Link>
+          <Link className="underline underline-offset-4" href="/reminders">Reminders and calendar</Link>
+          <Link className="underline underline-offset-4" href="/records/evidence-packs">Evidence packs</Link>
+        </nav>
       </div>
       <Button size="sm" variant="outline" disabled={query.isFetching} onClick={() => void query.refetch()}>
         <RefreshCw className="size-4" aria-hidden="true" /> Refresh
@@ -179,7 +201,7 @@ function Workspace({ identity }: { identity: string }) {
     </header>
     <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
       <div className="min-w-0 space-y-3">
-        <Tabs value={view} onValueChange={value => choose(value as ActionView)}>
+        <Tabs value={view} activationMode="manual" onValueChange={value => choose(value as ActionView)}>
           <TabsList variant="underline" aria-label="Action views" className="h-auto w-full flex-wrap justify-start gap-x-2 gap-y-0 border-b border-border sm:gap-x-4">
             {views.map(value => <TabsTrigger key={value} value={value} variant="underline" className="min-h-11 shrink-0 text-sm">{labels[value]}</TabsTrigger>)}
           </TabsList>
@@ -194,16 +216,16 @@ function Workspace({ identity }: { identity: string }) {
           <p role="status" className="py-4 text-sm text-muted-foreground">Loading actions…</p> : data && <>
             {data.limited && <p className="rounded-md border border-border bg-muted p-3 text-sm">Some sources exceed the scan limit. The list and briefing cover the records checked.</p>}
             {data.items.length ?
-              <ul aria-label={labels[view] + ' actions'} className="overflow-hidden rounded-lg border border-border bg-card">
+              <ul ref={list} aria-label={labels[view] + ' actions'} className="overflow-hidden rounded-lg border border-border bg-card">
                 {data.items.map(item => <ActionRow key={item.id} item={item} today={data.today} canWrite={data.canWrite} busy={write.isPending} onAction={submit} />)}
               </ul> :
               <p className="rounded-lg border border-border bg-card p-6 text-sm text-muted-foreground">
                 {page ? 'This page is empty.' : view === 'today' ? 'Nothing due today or marked high priority.' : 'No actions in this view.'}
               </p>}
             {(page > 0 || data.total > 20) && <div className="flex items-center justify-between gap-2 text-sm">
-              <Button variant="outline" size="sm" disabled={!page} onClick={() => setPage(value => value - 1)}>Previous</Button>
+              <Button variant="outline" size="sm" disabled={!page} onClick={() => choose(view, page - 1)}>Previous</Button>
               <span>Page {page + 1}</span>
-              <Button variant="outline" size="sm" disabled={(page + 1) * 20 >= data.total} onClick={() => setPage(value => value + 1)}>Next</Button>
+              <Button variant="outline" size="sm" disabled={(page + 1) * 20 >= data.total} onClick={() => choose(view, page + 1)}>Next</Button>
             </div>}
           </>}
         </TabsContent>

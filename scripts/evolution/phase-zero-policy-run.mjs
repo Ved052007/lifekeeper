@@ -12,6 +12,7 @@ import { readLegacyDocument, replayRetiredRoutes } from './phase-two-acceptance.
 import { replayPhaseThree } from './phase-three-acceptance.mjs';
 import { replayPhaseFour } from './phase-four-acceptance.mjs';
 import { replayEvidenceIntegrity } from './evidence-integrity-acceptance.mjs';
+import { replayPhaseSix } from './phase-six-acceptance.mjs';
 
 const context = snapshot(process.argv[2]);
 const { project, output } = context;
@@ -23,8 +24,9 @@ const nonce = randomBytes(24).toString('hex');
 const dev = path.join(output, `dev-${process.pid}`);
 mkdirSync(dev);
 const phase = process.argv[3];
-const integrityReplay = phase === '--evidence-integrity';
-const retrievalReplay = phase === '--phase-four' || integrityReplay;
+const phaseSix = phase === '--phase-six';
+const integrityReplay = phase === '--evidence-integrity' || phaseSix;
+const retrievalReplay = phase === '--phase-four' || integrityReplay || phaseSix;
 const captureReplay = phase === '--phase-three' || retrievalReplay;
 const manifest = JSON.parse(readFileSync(`${project}-snapshot.json`, 'utf8'));
 const runtimeFiles = Object.keys(manifest.files).filter(file =>
@@ -129,6 +131,9 @@ try {
     return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
   });
   const request = requests(origin, nonce);
+  if (phaseSix && browserExe) {
+    runReport.emptyVault = await browserReplay({ executable: browserExe, output, origin, nonce, emptyVault: true });
+  }
   const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
   const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
   const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
@@ -145,6 +150,12 @@ try {
     runReport.evidenceIntegrity = {};
     const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
     await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
+  }
+  if (phaseSix) {
+    runReport.phaseSix = {};
+    const integratedBrowser = browserExe && (integrated => browserReplay({ executable: browserExe, output, origin, nonce, integrated }));
+    await replayPhaseSix({ request, database, require: context.require, dev, anchor: runReport.fixture.anchorDate,
+      report: runReport.phaseSix, browser: integratedBrowser });
   }
   if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
 } catch (error) {

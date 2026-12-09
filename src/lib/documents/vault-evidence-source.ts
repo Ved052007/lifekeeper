@@ -13,7 +13,7 @@ type EvidenceRow = {
   processing?: unknown
 }
 
-export async function loadCurrentEvidence(organizationId: string, rows: EvidenceRow[]): Promise<EvidenceSource[]> {
+export async function loadCurrentEvidence(organizationId: string, rows: EvidenceRow[], db: Prisma.TransactionClient = prisma): Promise<EvidenceSource[]> {
   const current = rows.map(row => {
     const generation = jsonObject(jsonObject(row.content).capture).generation
     const processing = processingSnapshot(row.processing)
@@ -21,7 +21,7 @@ export async function loadCurrentEvidence(organizationId: string, rows: Evidence
   })
   const captureIds = current.flatMap(({ generation, processing }) =>
     [generation, processing.capture === true ? processing.runId : null].filter((id): id is string => Boolean(id)))
-  const captures = captureIds.length ? await prisma.documentCapture.findMany({
+  const captures = captureIds.length ? await db.documentCapture.findMany({
     where: { organizationId, id: { in: captureIds } },
     select: { id: true, documentId: true, state: true, sourceHash: true, textHash: true, evidence: true },
   }) : []

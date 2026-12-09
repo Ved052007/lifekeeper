@@ -51,6 +51,8 @@ function Preview({ side, document, evidence }: { side: string; document: Result[
     <div className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
       <Link className="underline underline-offset-4" href={`/documents/${document.id}`}>Open document</Link>
       <a className="underline underline-offset-4" href={original} target="_blank" rel="noreferrer">Open original<span className="sr-only"> (new tab)</span></a>
+      <Link className="underline underline-offset-4" href={`/records/evidence-packs?source=${encodeURIComponent(document.id)}`}>Review in evidence pack</Link>
+      <Link className="underline underline-offset-4" href={`/chat?docId=${encodeURIComponent(document.id)}`}>Ask about this document</Link>
       {document.source === 'PDF text' && <button type="button" className="underline underline-offset-4" aria-expanded={showOriginal}
         aria-controls={previewId} onClick={() => setShowOriginal(value => !value)}>{showOriginal ? 'Hide PDF preview' : 'Show PDF preview'}</button>}
     </div>
@@ -180,6 +182,7 @@ function ComparisonWorkspace({ documentId, initialPair }: { documentId: string; 
         </span> : options?.canSave && <Button variant="outline" onClick={save} disabled={saving}>{saving ? 'Saving…' : 'Save to version history'}</Button>}
       </div>
       {!result.complete && <p className="rounded-md border border-border bg-muted p-3 text-sm">Source text is limited. Only entries with evidence on both sides are shown.</p>}
+      {selected && <p role="status" className="text-sm font-medium">Source passages · {selected.label}</p>}
       <div className="grid gap-3 md:grid-cols-2" aria-label="Side-by-side evidence">
         <Preview key={result.earlier.id} side="Earlier version" document={result.earlier} evidence={selected?.earlier ?? null} />
         <Preview key={result.current.id} side="Current version" document={result.current} evidence={selected?.current ?? null} />
@@ -207,13 +210,13 @@ function ComparisonWorkspace({ documentId, initialPair }: { documentId: string; 
         <Link href={`/records/connections?kind=DOCUMENT&id=${result.current.id}`} className="text-sm underline underline-offset-4">Review connected records</Link>
       </section>}
     </section>}
-    {options && options.history.length > 0 && <section className={panels + ' space-y-3'} aria-labelledby="comparison-history">
-      <h2 id="comparison-history" className="font-serif text-xl">Recent version comparisons</h2>
-      <ul className="divide-y divide-border">{options.history.map(entry => <li key={entry.earlier.id + ':' + entry.current.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+    {options && options.history.length > 0 && <details className={panels + ' space-y-3'}>
+      <summary className="cursor-pointer font-serif text-xl">Recent version comparisons</summary>
+      <ol className="divide-y divide-border">{options.history.map(entry => <li key={entry.earlier.id + ':' + entry.current.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
         <span className="min-w-0 break-words text-sm">{entry.earlier.name} → {entry.current.name} <span className="text-muted-foreground">· {formattedDate(entry.savedAt)}</span></span>
         <Button variant="outline" size="sm" type="button" disabled={saving} onClick={() => start({ earlierId: entry.earlier.id, currentId: entry.current.id })}>Reopen comparison</Button>
-      </li>)}</ul>
-    </section>}
+      </li>)}</ol>
+    </details>}
   </main>;
 }
 

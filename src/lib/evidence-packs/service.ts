@@ -6,13 +6,14 @@ import { assetSuggestions, nodeItem, nodeSelect } from '@/lib/life-graph/entitie
 import { claimLabels, evidenceChecklist, maxSelections, starterDraft, timelineSchema, type EvidenceChange, type Purpose } from './contracts';
 import { applyRedactions, EvidenceError, redactionPreview, textHash } from './redaction';
 import { originalDigest, originalPath, readOriginalBytes } from './original';
+import { dayOf, incidentReason, inspectSelections, makeSourceReview, reviewDateChange, reviewMessages, sourceCapturePending, sourceReviewFields } from './review';
 
 type Db = Prisma.TransactionClient;
 type Edit = Exclude<EvidenceChange, { operation?: 'export' | 'preview' }>;
 export const active = { deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } } satisfies Prisma.DocumentWhereInput;
 export const collectionKey = (organizationId: string, collectionId: string) => ({ organizationId, collectionId });
 const selectionFields = { id: true, name: true, documentType: true, mimeType: true, filePath: true, size: true, updatedAt: true } as const;
-export const selectedDocument = { select: selectionFields } as const;
+export const selectedDocument = { select: { ...selectionFields, ...sourceReviewFields } } as const;
 const contextNode = { ...nodeSelect,
   asset: { select: { ...nodeSelect.asset.select, purchaseDate: true } },
   bill: { select: { ...nodeSelect.bill.select, paidAt: true } },
@@ -108,25 +109,32 @@ async function relatedEvidence(organizationId: string, collectionId: string, exc
   return { anchors: anchors.filter(node => !node.document || visibleIds.has(node.document.id)).map(key), suggestions, recorded };
 }
 
-export async function readEvidence(organizationId: string, collectionId: string) {
+export async function readEvidence(organizationId: string, collectionId: string, sourceId?: string) {
   const pack = await requirePack(prisma, organizationId, collectionId);
   const selected = await prisma.lifeEvidenceDocument.findMany({ where: collectionKey(organizationId, collectionId),
-    select: { purpose: true, mode: true, sourceHash: true, ranges: true, document: { select: { ...selectionFields, deletedAt: true, workflowStatus: true } } },
+    include: { document: selectedDocument },
     orderBy: { documentId: 'asc' }, take: maxSelections });
-  const { anchors, suggestions, recorded } = await relatedEvidence(organizationId, collectionId, selected.map(row => row.document.id));
-  const documents = selected.map(({ document, purpose, mode, ranges, sourceHash }) => ({ id: document.id,
+  const incidentDate = dayOf(pack.incidentDate);
+  const [{ anchors, suggestions, recorded }, reviews, requested] = await Promise.all([
+    relatedEvidence(organizationId, collectionId, selected.map(row => row.document.id)),
+    inspectSelections(prisma, organizationId, selected, incidentDate),
+    sourceId ? prisma.document.findFirst({ where: { organizationId, id: sourceId, ...active }, select: selectionFields }) : null,
+  ]);
+  const documents = selected.map(({ document, purpose, mode, ranges, sourceHash }, index) => ({ id: document.id,
     name: document.deletedAt ? 'Removed document' : document.name, purpose: purpose as Purpose, mode,
     masked: Array.isArray(ranges) ? ranges.length : 0,
     available: !document.deletedAt && document.workflowStatus !== 'ARCHIVED' && document.workflowStatus !== 'REJECTED',
     hasOriginal: originalPath(document),
     originalReviewRequired: mode === 'ORIGINAL' && !sourceHash,
+    review: reviews[index],
   }));
-  const timeline = timelineSchema.parse(pack.timeline).sort((a, b) => a.date.localeCompare(b.date));
   const available = documents.filter(row => row.available);
+  const timeline = timelineSchema.parse(pack.timeline).sort((a, b) => a.date.localeCompare(b.date));
   const generatedOverview = `${claimLabels[pack.kind]} with ${available.length} selected evidence ${available.length === 1 ? 'file' : 'files'} and ${anchors.length} linked ${anchors.length === 1 ? 'record' : 'records'}.`;
-  return { collectionId, title: pack.collection.label ?? 'Evidence pack', revision: pack.revision, kind: pack.kind,
+  return { collectionId, title: pack.collection.label ?? 'Evidence pack', revision: pack.revision, kind: pack.kind, incidentDate,
     overview: pack.overview, generatedOverview, notes: pack.notes, draft: pack.draft, timeline, reviewed: pack.reviewed, documents,
-    checklist: evidenceChecklist(pack.kind, available.map(row => row.purpose)), anchors, suggestions, recorded };
+    checklist: evidenceChecklist(pack.kind, available.filter(row => !row.review.reason).map(row => row.purpose)), anchors, suggestions, recorded,
+    reviewSource: requested ? { id: requested.id, name: requested.name, purpose: classifySource(requested), hasOriginal: originalPath(requested) } : null };
 }
 
 export async function previewEvidence(organizationId: string, collectionId: string, documentId: string, terms: string[]) {
@@ -146,11 +154,18 @@ export async function savedCopy(db: Db, organizationId: string, selection: { doc
 }
 
 export async function readSelectedCopy(organizationId: string, collectionId: string, documentId: string) {
-  const selection = await prisma.lifeEvidenceDocument.findFirst({ where: { ...collectionKey(organizationId, collectionId), documentId, mode: 'TEXT_COPY', document: active },
-    select: { documentId: true, sourceHash: true, ranges: true } });
-  if (!selection) throw new EvidenceError('The selected text copy is unavailable.', 404);
-  const copy = await savedCopy(prisma, organizationId, selection);
-  return { text: copy.text, masked: copy.removed.length };
+  return processingTransaction(prisma, async (db: Db) => {
+    const pack = await requirePack(db, organizationId, collectionId);
+    const selection = await db.lifeEvidenceDocument.findFirst({
+      where: { ...collectionKey(organizationId, collectionId), documentId, mode: 'TEXT_COPY', document: active },
+      include: { document: selectedDocument },
+    });
+    if (!selection) throw new EvidenceError('The selected text copy is unavailable.', 404);
+    const [state] = await inspectSelections(db, organizationId, [selection], dayOf(pack.incidentDate));
+    if (state.reason) throw new EvidenceError(reviewMessages[state.reason], 409);
+    const copy = await savedCopy(db, organizationId, selection);
+    return { text: copy.text, masked: copy.removed.length };
+  });
 }
 
 async function verifyOriginal(organizationId: string, input: Extract<Edit, { operation?: 'original' }>) {
@@ -194,30 +209,41 @@ export async function saveEvidence(organizationId: string, input: Edit) {
     if (input.operation === 'details') {
       const { overview, notes, draft, timeline, reviewed } = input;
       await db.lifeEvidencePack.update({ where, data: { overview, notes, draft, timeline, reviewed, revision: { increment: 1 } } });
+    } else if (input.operation === 'incident-date') {
+      if (dayOf(pack.incidentDate) === input.date) return { collectionId: input.collectionId, revision: pack.revision };
+      await db.lifeEvidencePack.update({ where, data: { incidentDate: input.date ? new Date(input.date) : null, revision: { increment: 1 } } });
+      await reviewDateChange(db, scope, input.date);
     } else {
       const documentKey = { ...scope, documentId: input.documentId };
       const selectionWhere = { organizationId_collectionId_documentId: documentKey };
       if (input.operation === 'remove') {
         await db.lifeEvidenceDocument.deleteMany({ where: documentKey });
       } else {
-        const document = await db.document.findFirst({ where: { ...active, organizationId, id: input.documentId }, select: selectionFields });
+        const document = await db.document.findFirst({ where: { ...active, organizationId, id: input.documentId }, ...selectedDocument });
         if (!document) throw new EvidenceError('Document not found in this workspace.', 404);
         if (!await db.lifeEvidenceDocument.findUnique({ where: selectionWhere, select: { documentId: true } }) &&
           await db.lifeEvidenceDocument.count({ where: scope }) >= maxSelections) {
           throw new EvidenceError(`Select up to ${maxSelections} evidence files.`, 422);
         }
+        const mode = input.operation === 'original' ? 'ORIGINAL' as const : 'TEXT_COPY' as const;
+        if (sourceCapturePending(document)) throw new EvidenceError(reviewMessages['source-pending'], 409);
+        const reviewedSource = await makeSourceReview(db, organizationId, document, mode, input.purpose, dayOf(pack.incidentDate),
+          input.incidentConfirmed === true);
+        const reason = input.purpose === 'POLICY' ? incidentReason(reviewedSource.term, reviewedSource.incident, reviewedSource.manuallyConfirmed) : null;
+        if (reason) throw new EvidenceError(reviewMessages[reason], 422);
+        const review = { purpose: input.purpose, mode, reviewedSource, staleReason: null };
         if (input.operation === 'text-copy') {
           const text = await requireSourceText(db, organizationId, input.documentId);
           const copy = redactionPreview(text, input.terms);
           if (copy.token !== input.token) throw new EvidenceError('The text or redactions changed. Preview the copy again.', 409);
-          const value = { purpose: input.purpose, mode: 'TEXT_COPY' as const, sourceHash: copy.sourceHash, ranges: copy.ranges };
+          const value = { ...review, sourceHash: copy.sourceHash, ranges: copy.ranges };
           await db.lifeEvidenceDocument.upsert({ where: selectionWhere, create: { ...documentKey, ...value }, update: value });
         } else {
           if (!original || document.filePath !== original.document.filePath || document.size !== original.document.size ||
             document.updatedAt.getTime() !== original.document.updatedAt.getTime()) {
             throw new EvidenceError('The original changed during review. Review the current file and select it again.', 409);
           }
-          const value = { purpose: input.purpose, mode: 'ORIGINAL' as const, sourceHash: original.hash, ranges: [] };
+          const value = { ...review, sourceHash: original.hash, ranges: [] };
           await db.lifeEvidenceDocument.upsert({ where: selectionWhere, create: { ...documentKey, ...value }, update: value });
         }
       }

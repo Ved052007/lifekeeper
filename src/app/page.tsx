@@ -68,9 +68,8 @@ export const metadata: Metadata = {
 export default async function HomePage() {
   const { userId } = await auth()
 
-  // If user is authenticated, redirect to dashboard
   if (userId) {
-    redirect('/dashboard')
+    redirect('/records/actions')
   }
 
   return <LandingPageClient />

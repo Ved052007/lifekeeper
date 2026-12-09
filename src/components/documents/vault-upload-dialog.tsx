@@ -254,8 +254,7 @@ export function VaultUploadDialog({
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors duration-150 ${
+              className={`border-2 border-dashed rounded-xl p-8 text-center motion-safe:transition-colors ${
                 isDragging
                   ? 'border-forest bg-sage/30'
                   : 'border-warm-border hover:border-forest/50 hover:bg-sage/10 bg-warm-light/40'
@@ -264,6 +263,7 @@ export function VaultUploadDialog({
               <input
                 ref={fileInputRef}
                 type="file"
+                aria-label="Document file"
                 className="hidden"
                 accept={ALLOWED_EXTENSIONS.join(',')}
                 onChange={(e) => {
@@ -277,9 +277,8 @@ export function VaultUploadDialog({
                   <UploadCloud className="h-6 w-6" />
                 </div>
                 <div>
-                  <p className="text-sm font-medium text-warm-ink">
-                    Click to select or drag and drop your document
-                  </p>
+                  <Button type="button" variant="outline" onClick={() => fileInputRef.current?.click()}>Choose a document file</Button>
+                  <p className="mt-2 text-sm text-warm-ink">Or drag a document here</p>
                   <p className="text-xs text-warm-ink/60 mt-1">
                     PDF, JPG, PNG, DOCX, XLSX, CSV, TXT up to 50MB
                   </p>
@@ -299,6 +298,7 @@ export function VaultUploadDialog({
                 <button
                   type="button"
                   onClick={() => setSelectedFile(null)}
+                  aria-label="Remove selected file"
                   className="p-1.5 rounded-lg text-warm-ink/60 hover:text-warm-ink hover:bg-warm-border/40 transition-colors"
                 >
                   <X className="h-4 w-4" />
@@ -309,7 +309,7 @@ export function VaultUploadDialog({
 
           {/* Error Message */}
           {errorMessage && (
-            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg flex items-start space-x-2 text-rose-800 text-sm">
+            <div role="alert" className="p-3 bg-rose-50 border border-rose-200 rounded-lg flex items-start space-x-2 text-rose-800 text-sm">
               <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
               <div className="flex-1">
                 <p>{errorMessage}</p>

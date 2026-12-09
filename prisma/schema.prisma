@@ -2170,6 +2170,7 @@ model LifeEvidencePack {
   draft          String @default("")
   timeline       Json @default("[]")
   reviewed       Boolean @default(false)
+  incidentDate   DateTime? @db.Date
   revision       Int @default(0)
   updatedAt      DateTime @default(now()) @updatedAt
   collection     LifeGraphNode @relation(fields: [organizationId, collectionId, collectionKind], references: [organizationId, id, kind], onDelete: Cascade, map: "life_evidence_packs_collection_fkey")
@@ -2189,6 +2190,8 @@ model LifeEvidenceDocument {
   mode           LifeEvidenceMode
   sourceHash     String?
   ranges         Json @default("[]")
+  reviewedSource Json?
+  staleReason    String?
   pack           LifeEvidencePack @relation(fields: [organizationId, collectionId], references: [organizationId, collectionId], onDelete: Cascade, map: "life_evidence_documents_pack_fkey")
   document       Document @relation(fields: [organizationId, documentId], references: [organizationId, id], onDelete: Cascade, map: "life_evidence_documents_document_fkey")
 

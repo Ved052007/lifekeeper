@@ -24,12 +24,13 @@ export async function GET(request: NextRequest) {
   const id = request.nextUrl.searchParams.get('collectionId');
   const parsed = claimId.nullable().safeParse(id);
   const copy = evidenceId.nullable().safeParse(request.nextUrl.searchParams.get('documentId'));
-  if (!parsed.success || !copy.success || (copy.data && !parsed.data)) return reply({ error: 'Choose a valid evidence pack.' }, 400);
+  const source = evidenceId.nullable().safeParse(request.nextUrl.searchParams.get('source'));
+  if (!parsed.success || !copy.success || !source.success || ((copy.data || source.data) && !parsed.data)) return reply({ error: 'Choose a valid evidence pack.' }, 400);
   try {
     const canWrite = user.role !== 'VIEWER';
     if (parsed.data && copy.data) return reply(await readSelectedCopy(user.organizationId, parsed.data, copy.data));
     if (!parsed.data) return reply({ packs: await listEvidence(user.organizationId), canWrite });
-    return reply({ ...await readEvidence(user.organizationId, parsed.data), canWrite });
+    return reply({ ...await readEvidence(user.organizationId, parsed.data, source.data ?? undefined), canWrite });
   } catch (error) {
     return failure(error);
   }

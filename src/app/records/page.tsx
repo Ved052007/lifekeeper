@@ -1,8 +1,7 @@
-"use client"
-
 import * as React from "react"
 import { LifekeeperShell } from "@/components/layout/lifekeeper-shell"
 import { PersonalRecordsHub } from "@/components/records/personal-records-hub"
+import { VersionTimeline } from "@/components/records/version-timeline"
 
 function RecordsLoadingFallback() {
   return (
@@ -25,7 +24,7 @@ export default function RecordsPage() {
   return (
     <LifekeeperShell breadcrumbs={["Lifekeeper", "Personal Records"]}>
       <React.Suspense fallback={<RecordsLoadingFallback />}>
-        <PersonalRecordsHub />
+        <PersonalRecordsHub timeline={<React.Suspense fallback={null}><VersionTimeline /></React.Suspense>} />
       </React.Suspense>
     </LifekeeperShell>
   )

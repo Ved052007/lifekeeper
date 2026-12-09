@@ -3,14 +3,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureEnvironment, identityHeader, launch, stop, until } from './phase-zero-local.mjs';
 
-export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack }) {
-  const profile = path.join(output, `chromium-${process.pid}${evidencePack ? '-pack' : ''}`);
+export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack, integrated, emptyVault }) {
+  const variant = emptyVault ? '-empty' : integrated ? '-integrated' : evidencePack ? '-pack' : '';
+  const profile = path.join(output, `chromium-${process.pid}${variant}`);
   const child = launch(executable, ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run',
     '--disable-background-networking', '--disable-extensions', '--remote-debugging-address=127.0.0.1',
-    `--user-data-dir=${profile}`, 'about:blank'], output, fixtureEnvironment(), path.join(output, evidencePack ? 'chromium-pack.log' : 'chromium.log'));
+    `--user-data-dir=${profile}`, 'about:blank'], output, fixtureEnvironment(), path.join(output, `chromium${variant}.log`));
   let ws;
   const errors = [];
   const pending = new Map();
+  let fileChooserOpened = false;
   let commandId = 0;
   try {
     const debuggerPort = await until('Chromium DevTools', () => {
@@ -30,6 +32,7 @@ export async function browserReplay({ executable, output, origin, nonce, documen
     ws.addEventListener('message', event => {
       const message = JSON.parse(event.data);
       if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+      if (message.method === 'Page.fileChooserOpened') fileChooserOpened = true;
       pending.get(message.id)?.(message);
     });
     function command(method, params = {}) {
@@ -79,6 +82,93 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
     ] });
     await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+    if (emptyVault) {
+      await command('Page.navigate', { url: origin + '/documents' });
+      await until('Empty Documents illustration', () => evaluate("Boolean(document.querySelector('img[src$=\"archive-documents.webp\"]')?.naturalWidth)"));
+      await photos('phase-six-empty-vault');
+      const upload = "Array.from(document.querySelectorAll('main button')).find(item => item.textContent.trim() === 'Upload document')";
+      await evaluate(`(${upload}).focus()`);
+      await press('Enter', 13);
+      const picker = "Array.from(document.querySelectorAll('[role=dialog] button')).find(item => item.textContent.trim() === 'Choose a document file')";
+      await until('Labeled file picker', () => evaluate(`Boolean(${picker}) && Boolean(document.querySelector('input[type=file][aria-label="Document file"]'))`));
+      await command('Page.setInterceptFileChooserDialog', { enabled: true });
+      await evaluate(`(${picker}).focus()`);
+      await press('Enter', 13);
+      await until('Keyboard opens native file picker', () => fileChooserOpened);
+      assert.deepEqual(errors, [], 'Uncaught browser exceptions');
+      return { keyboard: ['Enter'], labeledFilePicker: true, screenshots };
+    }
+    if (integrated) {
+      const { collectionId, earlierId, currentId, reminderId } = integrated;
+      const visit = route => command('Page.navigate', { url: origin + route });
+      const waitFor = (name, expression) => until(name, () => evaluate(expression), 50000);
+      const button = label => `Array.from(document.querySelectorAll('button')).find(item => item.textContent.trim() === ${JSON.stringify(label)})`;
+      const link = selector => `document.querySelector(${JSON.stringify(selector)})`;
+      async function activate(name, expression) {
+        await waitFor(name, `Boolean(${expression})`);
+        await evaluate(`(${expression}).focus()`);
+        await press('Enter', 13);
+      }
+      await command('Network.deleteCookies', { name: identityHeader, url: origin });
+      await visit('/');
+      await waitFor('First-use illustration', "Boolean(document.querySelector('figure img')?.naturalWidth)");
+      await photos('phase-six-first-use');
+      await command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      await command('Network.setBlockedURLs', { urls: ['https://*', 'http://*'], urlPatterns: [
+        { urlPattern: `${origin}/images/evolution/*`, block: true },
+        { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
+      ] });
+      await command('Network.setCacheDisabled', { cacheDisabled: true });
+      await command('Page.reload', { ignoreCache: true });
+      await waitFor('First-use workflow without imagery', "Boolean(document.querySelector('figure img')?.complete && document.querySelector('figure img').naturalWidth === 0 && document.querySelector('figcaption').textContent.includes('confirm the reminder'))");
+      assert.equal(await evaluate("Array.from(document.links).some(a => a.textContent.trim() === 'Create your vault')"), true);
+      await command('Network.setBlockedURLs', { urls: ['https://*', 'http://*'], urlPatterns: [
+        { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
+      ] });
+      await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+      await visit('/records/actions?view=resolved');
+      const resolved = link('ul[aria-label="Resolved actions"] summary');
+      const selectionEditor = link('[aria-label="Evidence selection"]');
+      await waitFor('Resolved queue', `Boolean(${resolved})`);
+      await activate('Open resolved item', resolved);
+      await waitFor('Action source and proposed effect', "document.querySelector('details[open]') !== null && document.body.textContent.includes('Why it matters')");
+      await photos('phase-six-attention');
+      const review = button('Needs review');
+      await activate('Change to review filter', review);
+      await waitFor('Review view in URL', "new URL(location.href).searchParams.get('view') === 'review'");
+      await evaluate('history.back()');
+      await waitFor('Browser Back restored filter', `new URL(location.href).searchParams.get('view') === 'resolved' && Boolean(${resolved})`);
+      await visit('/records');
+      await waitFor('Records client data loaded', "Array.from(document.querySelectorAll('[role=tab]')).some(item => item.textContent.trim() === 'Assets (1)')");
+      await activate('Open version timeline', link('#version-timeline > summary'));
+      await activate('Expand saved version comparison', link('#version-timeline li details > summary'));
+      await waitFor('Corrected reminder deep link', `Boolean(${link(`#version-timeline a[href="/reminders?record=${reminderId}"]`)})`);
+      await activate('Open comparison from Records', link(`#version-timeline a[href*="earlierId=${earlierId}"]`));
+      await waitFor('Compared source excerpts', "location.pathname.endsWith('/compare') && document.body.textContent.includes('470.00')");
+      await photos('phase-six-source');
+      const currentSource = link(`a[href="/records/evidence-packs?source=${currentId}"]`);
+      await activate('Open evidence packs from policy source', currentSource);
+      await activate('Choose incident pack', link(`a[href*="collectionId=${collectionId}"]`));
+      await waitFor('Incident review opened in context', `Boolean(${selectionEditor}) && document.body.textContent.includes('outside the recorded policy term')`);
+      await activate('Close contextual review', button('Close review'));
+      await waitFor('Focus returned to evidence selection heading', "document.activeElement?.id === 'select-evidence-title'");
+      const open = "Array.from(document.querySelectorAll('li')).find(node => node.textContent.includes('outside the recorded policy term'))?.querySelector('button')";
+      await activate('Reopen stale selection', open);
+      await waitFor('Original selection requires confirmation', `Boolean(${button('Select original unchanged')}?.disabled)`);
+      await photos('phase-six-pack');
+      await command('Emulation.setPageScaleFactor', { pageScaleFactor: 2 });
+      assert.equal(await evaluate('visualViewport.scale'), 2);
+      await command('Emulation.setPageScaleFactor', { pageScaleFactor: 1 });
+      await command('Emulation.setDeviceMetricsOverride', { width: 640, height: 500, deviceScaleFactor: 2, mobile: false });
+      assert.equal(await evaluate("window.matchMedia('(prefers-reduced-motion: reduce)').matches"), true);
+      assert.equal(await evaluate('document.documentElement.scrollWidth <= innerWidth'), true);
+      assert.equal(await evaluate("document.querySelector('[aria-labelledby=export-title]').textContent.match(/Original file/g)?.length"), 1);
+      await command('Page.reload', { ignoreCache: true });
+      await waitFor('Stale flags survive reload', `document.body.textContent.includes('outside the recorded policy term') && Boolean(${selectionEditor})`);
+      assert.deepEqual(errors, [], 'Uncaught browser exceptions');
+      return { contentWithoutImages: true, reducedMotion: true, reflowCssWidth: 640, deviceScaleFactor: 2,
+        emulatedPageScale: 2, keyboard: ['Enter'], screenshots };
+    }
     if (evidencePack) {
       await command('Page.navigate', { url: `${origin}/records/evidence-packs?${new URLSearchParams({ collectionId: evidencePack })}` });
       const reviewButton = "Array.from(document.querySelectorAll('li')).find(node => node.textContent.includes('Review and reselect the original to include it in an export.'))?.querySelector('button')";
