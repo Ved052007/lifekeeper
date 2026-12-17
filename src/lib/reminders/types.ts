@@ -114,7 +114,8 @@ export type NotificationPreferences = z.infer<typeof NotificationPreferencesSche
 export interface DeliveryRecord {
   id: string;
   channel: 'inApp' | 'email' | 'push' | 'sms';
-  status: 'DELIVERED' | 'FAILED' | 'PENDING';
+  status: 'DELIVERED' | 'FAILED' | 'PENDING' | 'ACCEPTED';
+  providerId?: string;
   deliveredAt: string;
   recipient?: string;
   notificationId?: string;

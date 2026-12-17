@@ -108,8 +108,6 @@ export function DeleteAccountDialog({ open, onOpenChange }: DeleteAccountDialogP
       setDeletionResult(data);
       setStep('success');
 
-      // After successful deletion, the user will be signed out
-      // We'll handle the redirect in the success step
 
     } catch (err) {
       console.error('Account deletion error:', err);
@@ -135,24 +133,24 @@ export function DeleteAccountDialog({ open, onOpenChange }: DeleteAccountDialogP
         <div>
           <h4 className="font-semibold text-gray-900 mb-3 flex items-center">
             <Clock className="h-4 w-4 mr-2 text-orange-600" />
-            What happens immediately:
+            During the recovery period
           </h4>
           <div className="space-y-2 text-sm text-gray-600">
             <div className="flex items-start space-x-2">
               <CheckCircle className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-              <span>All active subscriptions will be cancelled</span>
+              <span>Subscriptions continue to renew unless you cancel them in Billing</span>
             </div>
             <div className="flex items-start space-x-2">
               <CheckCircle className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-              <span>Your account access will be immediately revoked</span>
+              <span>You can still sign in and cancel deletion from your profile</span>
             </div>
             <div className="flex items-start space-x-2">
               <CheckCircle className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-              <span>Personal information will be anonymized</span>
+              <span>Your personal information stays intact</span>
             </div>
             <div className="flex items-start space-x-2">
               <CheckCircle className="h-4 w-4 text-green-500 mt-0.5 flex-shrink-0" />
-              <span>API keys and access tokens will be revoked</span>
+              <span>API keys and existing share links remain active unless you revoke them</span>
             </div>
           </div>
         </div>
@@ -381,7 +379,7 @@ export function DeleteAccountDialog({ open, onOpenChange }: DeleteAccountDialogP
           <div className="flex items-center justify-between py-2 border-b">
             <span className="text-gray-600">Account Status:</span>
             <Badge variant="secondary" className="bg-yellow-100 text-yellow-800">
-              Soft Deleted
+              Scheduled
             </Badge>
           </div>
           <div className="flex items-center justify-between py-2 border-b">
@@ -402,8 +400,7 @@ export function DeleteAccountDialog({ open, onOpenChange }: DeleteAccountDialogP
         <Alert className="border-blue-200 bg-blue-50">
           <AlertTriangle className="h-4 w-4 text-blue-600" />
           <AlertDescription className="text-blue-800">
-            <strong>Important:</strong> You will be signed out shortly. If you change your mind, 
-            you can contact support within the grace period to restore your account.
+            You can cancel deletion from your profile before the deadline.
           </AlertDescription>
         </Alert>
       </div>
@@ -412,12 +409,11 @@ export function DeleteAccountDialog({ open, onOpenChange }: DeleteAccountDialogP
         <Button 
           onClick={() => {
             handleClose();
-            // Sign out and redirect
-            window.location.href = '/sign-in?message=account-deleted';
+            window.location.href = '/profile';
           }}
           className="w-full"
         >
-          I Understand - Sign Me Out
+          Return to profile
         </Button>
       </DialogFooter>
     </>

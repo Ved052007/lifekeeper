@@ -564,7 +564,7 @@ export async function PATCH(
       select: {
         id: true,
         organizationId: true,
-        uploadedById: true, deletedAt: true,
+        uploadedById: true, deletedAt: true, workflowStatus: true,
         name: true,
         tags: true,
         documentType: true,
@@ -625,6 +625,10 @@ export async function PATCH(
       ...(updates.description !== undefined && { description: updates.description }),
       ...(updates.workflowStatus !== undefined && { workflowStatus: updates.workflowStatus as any }),
       ...(updates.restore === true && { deletedAt: null }),
+      // Revoke on both transitions so restoring a legacy archive cannot revive its token.
+      ...((updates.workflowStatus === 'ARCHIVED' || updates.workflowStatus === 'REJECTED' ||
+        existingDocument.workflowStatus === 'ARCHIVED' || existingDocument.workflowStatus === 'REJECTED' || isRestoreRequest) &&
+        { sharing: jsonInput({ ...jsonObject(existingDocument.sharing), share: null }) }),
       ...(updates.folderId !== undefined && { folder: updates.folderId === null ? { disconnect: true } : { connect: { id: updates.folderId } } }),
       updatedAt: new Date(),
       lastModified: new Date(),
@@ -911,10 +915,11 @@ async function updateEntitiesSection(documentId: string, body: any, action: stri
 async function updateSharingSection(documentId: string, body: any, action: string | null, user: { id: string; organizationId: string }) {
   const existingDocument = await prisma.document.findUnique({
     where: { id: documentId },
-    select: { sharing: true }
+    select: { sharing: true, updatedAt: true }
   })
 
-  const currentSharing = (existingDocument?.sharing as any) || {
+  if (!existingDocument) throw new Error('Document not found');
+  const currentSharing = (existingDocument.sharing as any) || {
     permissions: [],
     share: null,
     shareViews: [],
@@ -955,7 +960,7 @@ async function updateSharingSection(documentId: string, body: any, action: strin
   }
 
   await prisma.document.update({
-    where: { id: documentId },
+    where: { id: documentId, updatedAt: existingDocument.updatedAt, deletedAt: null },
     data: {
       sharing: currentSharing,
       updatedAt: new Date()

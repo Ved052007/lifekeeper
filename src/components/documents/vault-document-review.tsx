@@ -272,6 +272,7 @@ function VaultIntelligenceReview({
 
       const payload = {
         sourceGeneration: doc?.content?.capture?.generation,
+        previousReview: intelligence?.reviewStatus === 'APPROVED' ? intelligence.reviewedAt ?? undefined : undefined,
         classification,
         issuer: issuer.trim() || null,
         vendor: vendor.trim() || null,
@@ -305,7 +306,9 @@ function VaultIntelligenceReview({
       setDoc((prev: any) => ({ ...prev, workflowStatus: 'APPROVED' }))
       setStatusMessage({
         type: 'success',
-        text: 'Document intelligence approved! Important personal records and reminders created.',
+        text: intelligence?.reviewStatus === 'APPROVED'
+          ? 'Document details saved. Existing records and reminders are unchanged.'
+          : 'Document details approved.',
       })
       if (onDocumentUpdated) onDocumentUpdated(data)
     } catch (err: any) {
@@ -456,7 +459,7 @@ function VaultIntelligenceReview({
               className="text-xs border-forest/30 text-forest hover:bg-forest/5 font-medium"
             >
               <FileCheck className="size-3.5 mr-1.5" />
-              Update Approved Records
+              Save document details
             </Button>
           )}
         </div>

@@ -615,7 +615,7 @@ export default function SettingsPage() {
                 </CardHeader>
                 <CardContent className="pt-6 space-y-4">
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Under GDPR and CCPA data portability standards, you can download a complete structured export of your Lifekeeper vault at any time. This includes metadata for all deposited documents, active and historical subscriptions, utility bills, warranty cards, property assets, timeline reminders, and AI conversations.
+                    Download document details, extracted text, linked records, comparisons, readiness plans, evidence packs, and your own saved searches, profile and conversations. Original files and sharing credentials are excluded.
                   </p>
 
                   <div className="pt-2">

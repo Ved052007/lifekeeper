@@ -14,6 +14,8 @@ import {
   getReminderSuggestions,
   approveReminderSuggestion,
 } from '@/lib/reminders/ai-suggestions';
+import { sendReminderEmail } from '@/lib/reminders/email';
+jest.mock('@/lib/reminders/email', () => ({ sendReminderEmail: jest.fn() }));
 import { processDueReminders } from '@/lib/reminders/scheduler';
 import { prisma } from '@/lib/db';
 
@@ -583,6 +585,7 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     (prisma.lifeReminder.update as jest.Mock).mockResolvedValueOnce({});
 
     // First run: Should generate notification and record delivery
+    jest.mocked(sendReminderEmail).mockResolvedValueOnce('receipt');
     const run1 = await processDueReminders({ organizationId: ORG_ID });
     expect(run1.notificationsCreated).toBe(1);
     expect(run1.externalDeliveries).toBe(1);
@@ -595,7 +598,7 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     expect(history[0].channel).toBe('inApp');
     expect(history[0].status).toBe('DELIVERED');
     expect(history[1].channel).toBe('email');
-    expect(history[1].status).toBe('DELIVERED');
+    expect(history[1]).toMatchObject({ status: 'ACCEPTED', providerId: 'receipt' });
 
     // Second run with already recorded idempotency key: Should SKIP duplicate!
     const updatedReminderRecord = {
@@ -610,4 +613,22 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     expect(run2.skippedDuplicate).toBe(1);
     expect(prisma.notification.create).toHaveBeenCalledTimes(1); // not called again!
   });
+});
+
+test('retrying a failed email leaves successful in-app delivery alone', async () => {
+  jest.clearAllMocks();
+  const record = { id: 'retry', organizationId: ORG_ID, userId: USER_ID, title: 'Due',
+    user: { email: 'fixture@example.test' }, dueDate: new Date('2024-12-01'), status: 'OVERDUE',
+    reminderChannels: { email: true, inApp: true }, extractedMetadata: {} };
+  (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValue([record]);
+  (prisma.notification.create as jest.Mock).mockResolvedValue({ id: 'notification' });
+  jest.mocked(sendReminderEmail).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('accepted');
+  expect(await processDueReminders()).toMatchObject({ success: false, notificationsCreated: 1, externalDeliveries: 0 });
+  record.extractedMetadata = (prisma.lifeReminder.update as jest.Mock).mock.calls[0][0].data.extractedMetadata;
+  expect(record.extractedMetadata).toMatchObject({ idempotencyKeys: [], deliveryHistory: [
+    { channel: 'inApp', status: 'DELIVERED' }, { channel: 'email', status: 'FAILED' },
+  ] });
+  expect(await processDueReminders()).toMatchObject({ success: true, notificationsCreated: 0, externalDeliveries: 1 });
+  expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(sendReminderEmail).mock.calls[1][2]).toBe(jest.mocked(sendReminderEmail).mock.calls[0][2]);
 });

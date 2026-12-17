@@ -1,15 +1,4 @@
-/**
- * Account Deletion Service
- *
- * Implements industry-standard account deletion following GDPR and financial compliance requirements.
- *
- * Features:
- * - Immediate soft delete with PII anonymization
- * - Subscription cancellation and cleanup
- * - Scheduled hard deletion after grace period
- * - Comprehensive audit logging
- * - Compliance with financial record retention
- */
+/** Schedule deletion without changing the account until the recovery deadline. */
 
 import { supabaseAdmin } from '@/lib/supabase';
 import { defaultNamespaceManager } from '@/lib/ai/services/pinecone-namespace-manager';
@@ -44,133 +33,40 @@ export class AccountDeletionService {
    * Initiate account deletion process
    */
   async initiateAccountDeletion(request: AccountDeletionRequest): Promise<DeletionResult> {
-    const gracePeriodDays = request.gracePeriodDays || this.DEFAULT_GRACE_PERIOD_DAYS;
-    const scheduledHardDeleteAt = new Date();
-    scheduledHardDeleteAt.setDate(scheduledHardDeleteAt.getDate() + gracePeriodDays);
-
-    // Create deletion record
-    const accountDeletion = await db.accountDeletion.create({
-      data: {
-        organizationId: request.organizationId,
-        userId: request.userId,
-        status: DeletionStatus.REQUESTED,
-        deletionType: request.deletionType || DeletionType.USER_INITIATED,
-        reason: request.reason,
-        requestedBy: request.requestedBy,
-        requestedByEmail: request.requestedByEmail,
-        scheduledHardDeleteAt,
-      }
-    });
-
-    // Create audit entry
-    await this.createAuditEntry(accountDeletion.id, DeletionAction.REQUEST_CREATED, {
-      dataType: 'account_deletion',
-      details: {
-        request,
-        gracePeriodDays,
-        scheduledHardDeleteAt: scheduledHardDeleteAt.toISOString()
-      }
-    });
-
-    // Perform immediate soft deletion
-    const softDeleteResult = await this.performSoftDeletion(accountDeletion.id);
+    const days = request.gracePeriodDays ?? this.DEFAULT_GRACE_PERIOD_DAYS;
+    if (!Number.isInteger(days) || days < 1 || days > 90) throw new Error('Invalid grace period');
+    const scheduledHardDeleteAt = new Date(Date.now() + days * 86_400_000);
+    // A second pending request could purge an account after its owner cancelled the first.
+    const accountDeletion = await db.$transaction(async tx => {
+      const existing = await tx.accountDeletion.findFirst({
+        where: { organizationId: request.organizationId, status: { in: ['REQUESTED', 'SCHEDULED', 'SOFT_DELETED', 'FAILED'] } }
+      });
+      if (existing) throw new Error('Deletion already pending');
+      return tx.accountDeletion.create({
+        data: {
+          organizationId: request.organizationId,
+          userId: request.userId,
+          status: DeletionStatus.SCHEDULED,
+          deletionType: request.deletionType ?? DeletionType.USER_INITIATED,
+          reason: request.reason,
+          requestedBy: request.requestedBy,
+          requestedByEmail: request.requestedByEmail,
+          scheduledHardDeleteAt,
+          auditTrail: { create: {
+            action: DeletionAction.REQUEST_CREATED, dataType: 'account_deletion',
+            performedBy: request.requestedBy, details: { days, scheduledHardDeleteAt: scheduledHardDeleteAt.toISOString() }
+          } }
+        }
+      });
+    }, { isolationLevel: 'Serializable' });
 
     return {
       accountDeletionId: accountDeletion.id,
-      status: softDeleteResult.status,
-      softDeletedAt: softDeleteResult.softDeletedAt,
+      status: DeletionStatus.SCHEDULED,
       scheduledHardDeleteAt,
-      message: `Account deletion initiated. Data will be permanently deleted on ${scheduledHardDeleteAt.toLocaleDateString()}.`,
-      auditTrail: softDeleteResult.auditTrail
+      message: 'Deletion scheduled. You can cancel from your profile before the deadline.',
+      auditTrail: ['Deletion scheduled. Your account, data and billing remain active during the recovery period.']
     };
-  }
-
-  /**
-   * Perform immediate soft deletion and cleanup
-   */
-  async performSoftDeletion(accountDeletionId: string): Promise<{
-    status: DeletionStatus;
-    softDeletedAt: Date;
-    auditTrail: string[];
-  }> {
-    const auditTrail: string[] = [];
-    const softDeletedAt = new Date();
-
-    try {
-      const accountDeletion = await db.accountDeletion.findUnique({
-        where: { id: accountDeletionId },
-        include: { organization: true }
-      });
-
-      if (!accountDeletion) {
-        throw new Error('Account deletion record not found');
-      }
-
-      // Step 1: Cancel all active subscriptions
-      await this.cancelActiveSubscriptions(accountDeletion.organizationId);
-      auditTrail.push('✅ Active subscriptions canceled');
-
-      await this.createAuditEntry(accountDeletionId, DeletionAction.SUBSCRIPTIONS_CANCELLED, {
-        dataType: 'subscriptions',
-        details: { organizationId: accountDeletion.organizationId }
-      });
-
-      // Step 2: Process Stripe customer
-      if (accountDeletion.organization.stripeCustomerId) {
-        await this.processStripeCustomer(accountDeletion.organization.stripeCustomerId, accountDeletionId);
-        auditTrail.push('✅ Stripe customer processed');
-      }
-
-      // Step 3: Delete user from Clerk
-      if (accountDeletion.userId) {
-        await this.deleteClerkUser(accountDeletion.userId, accountDeletionId);
-        auditTrail.push('✅ User deleted from Clerk');
-      }
-
-      // Step 4: Anonymize PII data
-      await this.anonymizePIIData(accountDeletion.organizationId, accountDeletionId);
-      auditTrail.push('✅ PII data anonymized');
-
-      // Step 5: Soft delete application data
-      const deletedData = await this.softDeleteApplicationData(accountDeletion.organizationId, accountDeletionId);
-      auditTrail.push(`✅ Application data soft deleted (${Object.keys(deletedData).length} data types)`);
-
-      // Update account deletion status
-      await db.accountDeletion.update({
-        where: { id: accountDeletionId },
-        data: {
-          status: DeletionStatus.SOFT_DELETED,
-          softDeletedAt,
-          deletedData
-        }
-      });
-
-      await this.createAuditEntry(accountDeletionId, DeletionAction.DATA_SOFT_DELETED, {
-        dataType: 'all',
-        details: { deletedData, auditTrail }
-      });
-
-      return {
-        status: DeletionStatus.SOFT_DELETED,
-        softDeletedAt,
-        auditTrail
-      };
-
-    } catch (error) {
-      await db.accountDeletion.update({
-        where: { id: accountDeletionId },
-        data: { status: DeletionStatus.FAILED }
-      });
-
-      await this.createAuditEntry(accountDeletionId, DeletionAction.DELETION_FAILED, {
-        dataType: 'soft_deletion',
-        details: { error: error instanceof Error ? error.message : String(error) },
-        success: false,
-        errorMessage: error instanceof Error ? error.message : String(error)
-      });
-
-      throw error;
-    }
   }
 
   /**
@@ -186,13 +82,7 @@ export class AccountDeletionService {
 
     for (const subscription of activeSubscriptions) {
       if (subscription.stripeSubscriptionId) {
-        try {
-          // Cancel immediately in Stripe
-          await stripe.subscriptions.cancel(subscription.stripeSubscriptionId);
-        } catch (stripeError) {
-          console.warn(`Failed to cancel Stripe subscription ${subscription.stripeSubscriptionId}:`, stripeError);
-          // Continue with database update even if Stripe fails
-        }
+        await stripe.subscriptions.cancel(subscription.stripeSubscriptionId);
       }
 
       // Update in database
@@ -261,12 +151,7 @@ export class AccountDeletionService {
    */
   private async deleteClerkUser(userId: string, accountDeletionId: string): Promise<void> {
     try {
-      // Get user data before deletion for audit
       const clerkClient = await clerkClientInstance();
-      const user = await clerkClient.users.getUser(userId);
-      const userEmail = user.emailAddresses[0]?.emailAddress;
-
-      // Delete from Clerk
       await clerkClient.users.deleteUser(userId);
 
       await db.accountDeletion.update({
@@ -278,23 +163,13 @@ export class AccountDeletionService {
         dataType: 'clerk_user',
         details: {
           userId,
-          userEmail,
           deletedAt: new Date().toISOString()
         }
       });
 
     } catch (error) {
-      console.error('Error deleting Clerk user:', error);
-      // Don't throw - user might already be deleted
-      await this.createAuditEntry(accountDeletionId, DeletionAction.CLERK_USER_DELETED, {
-        dataType: 'clerk_user',
-        details: {
-          userId,
-          error: error instanceof Error ? error.message : String(error)
-        },
-        success: false,
-        errorMessage: error instanceof Error ? error.message : String(error)
-      });
+      // Retrying a purge after a provider success may find the identity already gone.
+      if ((error as { status?: number })?.status !== 404) throw error;
     }
   }
 
@@ -363,59 +238,41 @@ export class AccountDeletionService {
   }
 
   /**
-   * Soft delete application data (mark as deleted, keep for compliance)
-   */
-  private async softDeleteApplicationData(organizationId: string, accountDeletionId: string): Promise<Record<string, number>> {
-    const deletedAt = new Date();
-    const deletedData: Record<string, number> = {};
-
-    // Use current schema models and propagate failures so deletion is never falsely completed.
-    const results = await db.$transaction(async tx => ({
-      document: await tx.document.updateMany({ where: { organizationId, deletedAt: null }, data: { deletedAt } }),
-      folder: await tx.folder.updateMany({ where: { organizationId, deletedAt: null }, data: { deletedAt } }),
-      savedSearch: await tx.savedSearch.updateMany({ where: { organizationId, deletedAt: null }, data: { deletedAt } }),
-      apiKey: await tx.apiKey.updateMany({ where: { organizationId, isActive: true }, data: { isActive: false } }),
-    }))
-    for (const [model, result] of Object.entries(results)) deletedData[model] = result.count
-
-    // KEEP compliance data: subscriptions, usageRecords, invoices, audit logs
-    // These are retained for financial and legal compliance
-
-    await this.createAuditEntry(accountDeletionId, DeletionAction.DATA_SOFT_DELETED, {
-      dataType: 'application_data',
-      recordsAffected: Object.values(deletedData).reduce((sum, count) => sum + count, 0),
-      details: { deletedData, deletedAt: deletedAt.toISOString() }
-    });
-
-    return deletedData;
-  }
-
-  /**
    * Perform hard deletion after grace period
    */
   async performHardDeletion(accountDeletionId: string): Promise<void> {
     const accountDeletion = await db.accountDeletion.findUnique({
-      where: { id: accountDeletionId }
+      where: { id: accountDeletionId }, include: { organization: true }
     });
 
     if (!accountDeletion) {
       throw new Error('Account deletion record not found');
     }
 
-    if (!accountDeletion.softDeletedAt || ![DeletionStatus.SOFT_DELETED, DeletionStatus.FAILED].includes(accountDeletion.status as 'SOFT_DELETED' | 'FAILED')) {
-      throw new Error('Cannot perform hard deletion: account not soft deleted');
-    }
-
-    if (!accountDeletion.scheduledHardDeleteAt || accountDeletion.scheduledHardDeleteAt > new Date()) {
+    const hardDeletedAt = new Date();
+    if (!accountDeletion.scheduledHardDeleteAt || accountDeletion.scheduledHardDeleteAt > hardDeletedAt) {
       throw new Error('Account deletion grace period has not ended');
     }
-    const hardDeletedAt = new Date();
+    // Claim only a due, uncancelled request. A stale cron result cannot override cancellation.
+    const claimed = await db.accountDeletion.updateMany({
+      where: { id: accountDeletionId, ...this.dueFilter(hardDeletedAt) },
+      data: { status: 'SOFT_DELETED', softDeletedAt: hardDeletedAt }
+    });
+    if (claimed.count !== 1) throw new Error('Deletion is no longer pending');
 
     try {
       // Hard delete non-compliance data
       const organizationId = accountDeletion.organizationId;
 
-      // Purge external assets first. A failed provider operation leaves the ledger retryable.
+      // Repeat this idempotent step after a partial purge, even if the organization is already marked deleted.
+      await this.anonymizePIIData(organizationId, accountDeletionId);
+      await this.cancelActiveSubscriptions(organizationId);
+      if (accountDeletion.organization?.stripeCustomerId && !accountDeletion.stripeCustomerProcessed) {
+        await this.processStripeCustomer(accountDeletion.organization.stripeCustomerId, accountDeletionId);
+      }
+      if (accountDeletion.userId && !accountDeletion.clerkUserDeleted) {
+        await this.deleteClerkUser(accountDeletion.userId, accountDeletionId);
+      }
       await this.purgeOrganizationAssets(organizationId);
       await db.$transaction(async tx => {
         const where = { organizationId };
@@ -455,8 +312,8 @@ export class AccountDeletionService {
       });
 
     } catch (error) {
-      await db.accountDeletion.update({
-        where: { id: accountDeletionId },
+      await db.accountDeletion.updateMany({
+        where: { id: accountDeletionId, status: 'SOFT_DELETED', softDeletedAt: hardDeletedAt },
         data: { status: DeletionStatus.FAILED }
       });
 
@@ -474,32 +331,31 @@ export class AccountDeletionService {
   /**
    * Cancel account deletion request
    */
-  async cancelAccountDeletion(accountDeletionId: string, cancelledBy: string): Promise<void> {
-    const accountDeletion = await db.accountDeletion.findUnique({
-      where: { id: accountDeletionId }
+  async cancelAccountDeletion(accountDeletionId: string, cancelledBy: string): Promise<boolean> {
+    return db.$transaction(async tx => {
+      const cancelled = await tx.accountDeletion.updateMany({
+        where: { id: accountDeletionId, status: 'SCHEDULED', scheduledHardDeleteAt: { gt: new Date() } },
+        data: { status: 'CANCELLED' }
+      });
+      if (!cancelled.count) return false;
+      await tx.accountDeletionAudit.create({
+        data: { accountDeletionId, action: DeletionAction.DELETION_CANCELLED,
+          dataType: 'account_deletion', performedBy: cancelledBy }
+      });
+      return true;
     });
+  }
 
-    if (!accountDeletion) {
-      throw new Error('Account deletion record not found');
-    }
-
-    if (accountDeletion.status === DeletionStatus.HARD_DELETED) {
-      throw new Error('Cannot cancel: account has already been permanently deleted');
-    }
-
-    await db.accountDeletion.update({
-      where: { id: accountDeletionId },
-      data: { status: DeletionStatus.CANCELLED }
-    });
-
-    await this.createAuditEntry(accountDeletionId, DeletionAction.DELETION_CANCELLED, {
-      dataType: 'account_deletion',
-      performedBy: cancelledBy,
-      details: {
-        cancelledAt: new Date().toISOString(),
-        previousStatus: accountDeletion.status
-      }
-    });
+  private dueFilter(now: Date) {
+    return {
+      scheduledHardDeleteAt: { lte: now },
+      OR: [
+        { status: DeletionStatus.SCHEDULED },
+        { status: DeletionStatus.FAILED, softDeletedAt: { not: null } },
+        // Legacy soft deletions and expired worker leases are retryable.
+        { status: DeletionStatus.SOFT_DELETED, softDeletedAt: { lte: new Date(now.getTime() - 3_600_000) } }
+      ]
+    };
   }
 
   /**
@@ -509,7 +365,7 @@ export class AccountDeletionService {
     const now = new Date();
 
     const pending = await db.accountDeletion.findMany({
-      where: { status: { in: [DeletionStatus.SOFT_DELETED, DeletionStatus.FAILED] }, softDeletedAt: { not: null }, scheduledHardDeleteAt: { lte: now } },
+      where: this.dueFilter(now),
       select: { id: true, organizationId: true, scheduledHardDeleteAt: true }
     });
     return pending.filter((row): row is typeof row & { scheduledHardDeleteAt: Date } => row.scheduledHardDeleteAt !== null);

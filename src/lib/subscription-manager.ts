@@ -19,10 +19,7 @@ function mapStripeStatus(status: string): any {
 }
 
 function resolvePlanType(subscription: Stripe.Subscription): SubscriptionPlan {
-  const metaPlan = subscription.metadata?.planType?.toUpperCase()
-  if (metaPlan && metaPlan in SUBSCRIPTION_PLANS) {
-    return metaPlan as SubscriptionPlan
-  }
+  // A portal update changes the item price but may leave old metadata in place.
   const priceId = subscription.items?.data?.[0]?.price?.id
   if (priceId) {
     for (const plan of Object.values(SUBSCRIPTION_PLANS)) {
@@ -31,6 +28,8 @@ function resolvePlanType(subscription: Stripe.Subscription): SubscriptionPlan {
       }
     }
   }
+  const metaPlan = subscription.metadata?.planType?.toUpperCase()
+  if (metaPlan && Object.hasOwn(SUBSCRIPTION_PLANS, metaPlan)) return metaPlan as SubscriptionPlan
   return 'STARTER'
 }
 

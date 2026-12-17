@@ -164,3 +164,7 @@ Loop 2 resolved a horizontal overflow in the existing showcase tabs at tablet wi
 | P1 | Connections, Action Center, Life Readiness and Evidence Packs failed against the database reached by the local app. | Reconciled the tracked baseline, applied six feature migrations and recorded all 14 in Prisma. Restored row-level security, removed browser-role privileges and verified live service reads. Signed-in browser replay remains **UNVERIFIED**. |
 | P1 | The local checkout used older installed dependencies and stale generated types. | Installed the locked Next.js 16.4.6 packages, regenerated Prisma and route types, and restarted the local development server. Build-scope TypeScript passed. |
 | P2 | Three legacy document associations reference missing documents. | One dangling link each in the personal bill, personal subscription and warranty tables was preserved. The three foreign keys now enforce new writes. Existing-row validation remains open. |
+
+## December 18, 2026 release fixes
+
+Seven reported problems have local fixes and isolated checks. See [release evidence](VERIFICATION.md#december-18-2026-release-fixes). Production readiness remains blocked. The summary counted eight blockers but identified only seven. The additional blocker and remaining high-priority and improvement items need the detailed audit. Existing identities and data already removed before this change cannot be recovered by cancelling a request. Review legacy deletion records before enabling purge jobs. No hosted data was migrated.

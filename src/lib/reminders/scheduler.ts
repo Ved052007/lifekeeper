@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/db';
-import { DeliveryRecord } from './types';
+import { sendReminderEmail } from './email';
+import type { DeliveryRecord } from './types';
 
 export interface SchedulerProcessOptions {
   organizationId?: string;
@@ -41,6 +42,8 @@ export async function processDueReminders(
 
   try {
     const where: any = {
+      organization: { deletedAt: null },
+      user: { deletedAt: null },
       status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
     };
     if (options.organizationId) {
@@ -121,10 +124,18 @@ export async function processDueReminders(
             : `is due on ${due.toLocaleDateString()}`;
           const message = `${rem.title} ${dateDesc}.${rem.description ? ` Details: ${rem.description}` : ''}`;
 
+          const preference = await prisma.notificationPreference.findFirst({
+            where: { userId: rem.userId, organizationId: rem.organizationId, category: 'GENERAL' },
+            select: { inApp: true, email: true },
+          });
+          const completed = (channel: DeliveryRecord['channel']) => deliveryHistory.some(entry =>
+            entry.idempotencyKey === idempotencyKey && entry.channel === channel &&
+            (entry.status === 'DELIVERED' || entry.status === 'ACCEPTED'));
           let notificationId: string | undefined;
+          let failed = false;
 
           // Dispatch in-app notification if channel enabled
-          if (channels.inApp !== false) {
+          if (channels.inApp !== false && preference?.inApp !== false && !completed('inApp')) {
             try {
               const priorityValue = rem.priority === 'CRITICAL' ? 'URGENT' : (rem.priority as any) || 'HIGH';
               const inAppNotif = await prisma.notification.create({
@@ -165,6 +176,8 @@ export async function processDueReminders(
                 idempotencyKey,
               });
             } catch (inAppErr) {
+              failed = true;
+              result.errors.push({ reminderId: rem.id, error: 'In-app notification failed' });
               deliveryHistory.push({
                 id: `del_inapp_${Date.now()}_err`,
                 channel: 'inApp',
@@ -176,23 +189,32 @@ export async function processDueReminders(
             }
           }
 
-          // Handle external delivery simulation / recording
-          if (channels.email && rem.user?.email) {
-            result.externalDeliveries++;
-            deliveryHistory.push({
-              id: `del_email_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              channel: 'email',
-              status: 'DELIVERED',
-              deliveredAt: now.toISOString(),
-              recipient: rem.user.email,
-              idempotencyKey,
-            });
+          if (channels.email && preference?.email !== false && !completed('email')) {
+            const attempt = {
+              id: 'del_email_' + crypto.randomUUID(), channel: 'email' as const,
+              deliveredAt: now.toISOString(), idempotencyKey,
+            };
+            try {
+              if (!rem.user?.email) throw new Error('Missing recipient');
+              const providerId = await sendReminderEmail(rem.user.email, message, idempotencyKey);
+              deliveryHistory.push({ ...attempt, status: 'ACCEPTED', providerId });
+              result.externalDeliveries++;
+            } catch {
+              failed = true;
+              const error = 'Email was not accepted. Check the recipient and email configuration.';
+              result.errors.push({ reminderId: rem.id, error });
+              deliveryHistory.push({ ...attempt, status: 'FAILED', error });
+            }
           }
 
-          idempotencyKeys.push(idempotencyKey);
-          metadata.deliveryHistory = deliveryHistory;
+          if (!failed) idempotencyKeys.push(idempotencyKey);
+          // Keep the latest failure per channel and milestone during extended outages.
+          metadata.deliveryHistory = deliveryHistory.filter((entry, index) =>
+            entry.status !== 'FAILED' || entry.idempotencyKey !== idempotencyKey ||
+            !deliveryHistory.slice(index + 1).some(later =>
+              later.idempotencyKey === idempotencyKey && later.channel === entry.channel));
           metadata.idempotencyKeys = idempotencyKeys;
-          metadata.lastNotifiedAt = now.toISOString();
+          if (completed('email') || completed('inApp')) metadata.lastNotifiedAt = now.toISOString();
 
           await prisma.lifeReminder.update({
             where: { id: rem.id },
@@ -222,6 +244,7 @@ export async function processDueReminders(
     });
   }
 
+  result.success = result.errors.length === 0;
   result.durationMs = Date.now() - startTime;
   return result;
 }

@@ -24,3 +24,7 @@
 | Git | `ee728c7` is the Loop 15 checkpoint and baseline for the final audit. Loop 16 includes scoped release corrections and leaves the remaining staged and unstaged work outside its checkpoint. |
 
 **Final scheduled loop.** Production readiness remains gated on the evidence in the [audit](FINAL_AUDIT.md) and [deployment guide](../DEPLOYMENT.md).
+
+## December 18, 2026 release fixes
+
+Local remediation of seven named release findings is complete for the scope in [verification](VERIFICATION.md#december-18-2026-release-fixes). Hosted verification and the outstanding audit findings remain open. No production deployment or remote branch update was performed.

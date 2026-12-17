@@ -376,3 +376,28 @@ This initial investigation used read-only queries. The authorized repair followe
 | `npm run type-check -- --incremental false`, `npm test -- --runInBand --silent`, `npm run test:regression` and `npm run test:migrations` | Passed build-scope TypeScript, 247 Jest tests, 23 Node regressions and all 14 isolated migration checks. |
 
 The authenticated policy workflow ran against synthetic records in the isolated application. Signed-in browser verification against the repaired live database is **UNVERIFIED** because the browser tool could not determine the Chrome tab URL.
+
+## December 18, 2026 release fixes
+
+Base 821f5f1, local branch fix/release-blockers. All fixture data is synthetic. The following results cover the seven named findings in the release summary.
+
+| Check | Evidence |
+| --- | --- |
+| npm ci --prefer-offline --no-audit --no-fund | Installed 1,415 packages and generated Prisma Client 6.19.3. Deprecation notices remain. |
+| npm run type-check | Passed following removal of two obsolete cleanup-result references in the Stripe webhook. This is the build configuration, with strict mode unchanged. |
+| npm test -- --runInBand --silent | The first full run had 5 failures in provider-dependent tests, including timeouts, a dependent missing fixture and an issuer capitalization mismatch. With GEMINI_API_KEY and GOOGLE_GENERATIVE_AI_API_KEY empty for the process, 498 tests across 78 suites passed. The suite includes 18 new tests. No hosted AI acceptance claim. |
+| npm run test:regression | All 23 Node tests passed. |
+| npm run test:migrations | Replayed 18 migrations in PGlite with role isolation, counter and integrity checks. |
+| npm run lint -- --format json --output-file node_modules/.cache/release-lint.json | 948 files, 0 errors, 2,010 warnings. |
+| npm run build | Missing Clerk configuration blocked the first attempt. Temporary synthetic Clerk values and an isolated local database URL allowed Next 16.4.6 to compile and generate all 157 static pages. |
+| git diff --check | Passed. |
+
+### Staging acceptance still required
+
+- With a disposable workspace, schedule deletion and cancel from Profile. Confirm the login, records, original files and billing are unchanged. Run the purge after the original deadline and verify the cancelled request stays inactive. Test a separate overdue request, including provider failures and retry.
+- Verify an archived document's old token fails on preview and download and stays unusable after restore. Edit an approved document, reload and compare the links. Inspect a JSON export against fixture counts and verify the exclusion of sharing credentials, file paths and other users' private collections.
+- In Stripe test mode, enable the portal's subscription updates for the configured prices. Exercise abandoning confirmation, payment failure, successful confirmation, webhook retries and a single subscription with the expected item and quantity.
+- Configure RESEND_API_KEY and REMINDER_EMAIL_FROM with a verified sender. Exercise opted-out, accepted, rejected and retried email and verify receipt independently. ACCEPTED records provider acknowledgment only. Previously simulated successes are not replayed automatically. Verify the scheduler runs for the intended workspace.
+- Check calendar dates near midnight in two account time zones. An ambiguous date or a relative day without a known zone should prompt for clarification. Confirm that saved dates match the proposed calendar day.
+
+Hosted Clerk, Stripe, storage, real mail, scheduled jobs, browser workflows and backups remain **UNVERIFIED**.

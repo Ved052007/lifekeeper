@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { randomBytes } from 'crypto';
+import { activeEvidence } from '@/lib/documents/policy-versions';
 import { prisma } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 import { canAccessDocument } from '@/lib/security/access-policy';
@@ -15,7 +16,7 @@ async function manage(request: NextRequest, context: Context, method: string) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const { id } = await context.params;
-  const document = await prisma.document.findFirst({ where: { id, organizationId: user.organizationId, deletedAt: null } });
+  const document = await prisma.document.findFirst({ where: { id, organizationId: user.organizationId, ...activeEvidence, organization: { deletedAt: null } } });
   if (!document) return NextResponse.json({ error: 'Document not found' }, { status: 404 });
   if (!canAccessDocument(user, document, 'SHARE')) return NextResponse.json({ error: 'Sharing permission required' }, { status: 403 });
   const sharing = (document.sharing as Record<string, any>) || {};
@@ -40,7 +41,7 @@ async function manage(request: NextRequest, context: Context, method: string) {
       passwordHash, viewCount: sharing.share?.viewCount ?? 0 };
     delete sharing.share.password;
   }
-  const updated = await prisma.document.updateMany({ where: { id, updatedAt: document.updatedAt, deletedAt: null }, data: { sharing } });
+  const updated = await prisma.document.updateMany({ where: { id, updatedAt: document.updatedAt, ...activeEvidence, organization: { deletedAt: null } }, data: { sharing } });
   if (updated.count !== 1) return NextResponse.json({ error: 'Document changed; please retry' }, { status: 409 });
   const { passwordHash: _hash, password: _legacy, ...share } = sharing.share || {};
   return NextResponse.json({ success: true, share: sharing.share ? { ...share, hasPassword: !!sharing.share.passwordHash } : null });

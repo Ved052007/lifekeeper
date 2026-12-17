@@ -122,8 +122,12 @@ export async function approveDocumentIntelligence(
         (processing.currentStatus !== 'COMPLETED' || !input.sourceGeneration || input.sourceGeneration !== sourceGeneration)) {
       throw new ProcessingConflictError('Refresh the document and approve the latest extracted details');
     }
-    if (existingIntel.reviewStatus === 'APPROVED') {
-      return { success: true, document, intelligence: existingIntel, createdReminder: null, createdAsset: null };
+    if (document.workflowStatus === 'ARCHIVED' || document.workflowStatus === 'REJECTED') {
+      throw new ProcessingConflictError('Restore the document before editing approved details');
+    }
+    const alreadyApproved = existingIntel.reviewStatus === 'APPROVED';
+    if (alreadyApproved && input.previousReview !== undefined && input.previousReview !== existingIntel.reviewedAt) {
+      throw new ProcessingConflictError('The approved details changed. Refresh before editing.');
     }
 
     // Merge approved and edited values
@@ -140,13 +144,13 @@ export async function approveDocumentIntelligence(
     const invoiceNumber = input.invoiceNumber !== undefined ? input.invoiceNumber : existingIntel.invoiceNumber?.value ?? null;
     const policyNumber = input.policyNumber !== undefined ? input.policyNumber : existingIntel.policyNumber?.value ?? null;
     const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
-    const summary = input.summary || existingIntel.summary || '';
+    const summary = input.summary ?? existingIntel.summary ?? '';
 
     const now = new Date().toISOString();
 
     // 1. Provision LifeReminder if due date or renewal date exists
     let createdReminder = null;
-    if (input.createReminder !== false) {
+    if (!alreadyApproved && input.createReminder !== false) {
       const targetDate = dueDate || renewalDate || expirationDate;
       if (targetDate) {
         const parsedDate = new Date(targetDate);
@@ -185,7 +189,7 @@ export async function approveDocumentIntelligence(
 
     // 2. Provision LifeAsset if insurance, warranty, or valuable asset
     let createdAsset = null;
-    if (input.createAsset !== false) {
+    if (!alreadyApproved && input.createAsset !== false) {
       if (classification === 'INSURANCE' || classification === 'WARRANTY' || (amount && amount > 500)) {
         const assetName =
           classification === 'INSURANCE'
@@ -322,14 +326,14 @@ export async function approveDocumentIntelligence(
           ...existingAnalysis,
           intelligence: updatedIntelligence,
           intelligenceReview: {
-          sourceGeneration,
+            sourceGeneration,
             reviewedAt: now,
             reviewedBy: userId,
           overriddenFields: [
             ...Object.entries(updatedIntelligence).filter(([field, value]) =>
               Object.hasOwn(input, field) && value && typeof value === 'object' &&
               'isEdited' in value && value.isEdited).map(([field]) => field),
-            ...(input.summary && input.summary !== existingIntel.summary ? ['summary'] : []),
+            ...(input.summary !== undefined && input.summary !== existingIntel.summary ? ['summary'] : []),
           ],
           },
         } as Prisma.InputJsonValue,

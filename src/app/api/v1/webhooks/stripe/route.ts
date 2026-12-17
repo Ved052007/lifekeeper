@@ -166,13 +166,7 @@ async function handleSubscriptionCreated(subscription: Stripe.Subscription) {
 
   // **ENHANCED**: Use SubscriptionManager for consistent handling
   try {
-    // Clean up any existing subscriptions for this organization first
-    await SubscriptionManager.cleanupExistingSubscriptions(
-      organization.id,
-      subscription.customer as string,
-      subscription.id // Exclude the newly created subscription
-    );
-
+    if (!['active', 'trialing'].includes(subscription.status)) return;
     // Sync the new subscription to database
     await SubscriptionManager.syncSubscriptionToDatabase(subscription, organization.id);
     
@@ -292,17 +286,8 @@ async function handleCheckoutSessionCompleted(session: Stripe.Checkout.Session) 
         throw new Error(`Organization not found: ${organizationId}`);
       }
       
-      // **ENHANCED**: Use SubscriptionManager for cleanup and sync
-      console.log('🧹 Starting comprehensive subscription cleanup...');
-      
-      const cleanupResult = await SubscriptionManager.cleanupExistingSubscriptions(
-        organizationId,
-        organization.stripeCustomerId || undefined,
-        newSubscription.id // Exclude the new subscription
-      );
-      
-      console.log(`✅ Cleanup completed: ${cleanupResult.cleanedSubscriptions} cleaned, ${cleanupResult.errors.length} errors`);
-      
+      if (!['active', 'trialing'].includes(newSubscription.status)) return;
+      // A completed checkout never authorizes cancelling other subscriptions.
       // Sync the new subscription to database
       const syncedSubscription = await SubscriptionManager.syncSubscriptionToDatabase(
         newSubscription, 
@@ -325,10 +310,6 @@ async function handleCheckoutSessionCompleted(session: Stripe.Checkout.Session) 
             subscriptionId: newSubscription.id,
             planType: syncedSubscription.planType,
             action: session.metadata?.action || 'new_subscription',
-            cleanupResults: {
-              cleaned: cleanupResult.cleanedSubscriptions,
-              errors: cleanupResult.errors.length
-            }
           } as any,
           processed: true,
           processedAt: new Date()

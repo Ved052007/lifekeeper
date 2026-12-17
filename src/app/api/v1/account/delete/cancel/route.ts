@@ -85,7 +85,7 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
       select: { 
         id: true,
         organizationId: true,
@@ -146,11 +146,12 @@ export async function POST(request: NextRequest) {
     }
 
     // Cancel the deletion
-    await accountDeletionService.cancelAccountDeletion(
+    const cancelled = await accountDeletionService.cancelAccountDeletion(
       validatedData.accountDeletionId,
       dbUser.id
     );
 
+    if (!cancelled) return createErrorResponse('Deletion can no longer be cancelled', 409, 'DELETION_NOT_PENDING');
     const cancelledAt = new Date();
 
     return NextResponse.json({
