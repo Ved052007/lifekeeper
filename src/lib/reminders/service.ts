@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db';
+import { verifyReminderLinks } from '@/lib/records/service';
 import {
   CreateReminderInput,
   UpdateReminderInput,
@@ -341,6 +342,7 @@ export async function createReminder(
     deliveryHistory: [],
   };
 
+  await verifyReminderLinks(organizationId, input);
   const created = await prisma.lifeReminder.create({
     data: {
       organizationId,
@@ -384,6 +386,7 @@ export async function updateReminder(
     where: { id, organizationId },
   });
   if (!existing) return null;
+  await verifyReminderLinks(organizationId, input);
 
   const metadata = (existing.extractedMetadata as Record<string, any>) || {};
   if (input.category) {
@@ -405,7 +408,7 @@ export async function updateReminder(
     : existing.category;
 
   const updated = await prisma.lifeReminder.update({
-    where: { id },
+    where: { id, organizationId },
     data: {
       title: input.title !== undefined ? input.title : existing.title,
       description: input.description !== undefined ? input.description : existing.description,
@@ -424,11 +427,11 @@ export async function updateReminder(
         ? { ...((existing.reminderChannels as any) || {}), ...input.channels }
         : existing.reminderChannels,
       extractedMetadata: metadata,
-      documentId: input.documentId !== undefined ? input.documentId : existing.documentId,
-      assetId: input.assetId !== undefined ? input.assetId : existing.assetId,
-      subscriptionId: input.subscriptionId !== undefined ? input.subscriptionId : existing.subscriptionId,
-      billId: input.billId !== undefined ? input.billId : existing.billId,
-      warrantyId: input.warrantyId !== undefined ? input.warrantyId : existing.warrantyId,
+      documentId: input.documentId,
+      assetId: input.assetId,
+      subscriptionId: input.subscriptionId,
+      billId: input.billId,
+      warrantyId: input.warrantyId,
     },
     include: {
       document: { select: { id: true, name: true, mimeType: true, documentType: true } },

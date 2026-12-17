@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { InvalidRecordLinkError } from '@/lib/records/service';
 import { requireRecordUser } from '@/lib/records/api-auth';
 import { UpdateReminderInputSchema } from '@/lib/reminders/types';
 import { getReminder, updateReminder, deleteReminder } from '@/lib/reminders/service';
@@ -51,8 +52,10 @@ export async function PATCH(
 
     return NextResponse.json({ success: true, item });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to update reminder';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (error instanceof InvalidRecordLinkError) {
+      return NextResponse.json({ error: 'One or more reminder links are unavailable.' }, { status: 400 });
+    }
+    return NextResponse.json({ error: 'Failed to update reminder' }, { status: 500 });
   }
 }
 

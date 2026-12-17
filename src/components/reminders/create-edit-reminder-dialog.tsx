@@ -22,6 +22,7 @@ interface CreateEditReminderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   reminder: ReminderItem | null;
+  initialDueDate?: string;
   vaultDocuments?: LinkedDocumentSummary[];
   linkOptions?: RecordsSummaryData['linkOptions'];
   onSaved: () => void;
@@ -38,12 +39,14 @@ function getInitialRelated(reminder: ReminderItem | null): { type: 'NONE' | 'SUB
 
 function CreateEditReminderForm({
   reminder,
+  initialDueDate,
   vaultDocuments = [],
   linkOptions = { subscriptions: [], bills: [], warranties: [], assets: [] },
   onSaved,
   onClose,
 }: {
   reminder: ReminderItem | null;
+  initialDueDate?: string;
   vaultDocuments?: LinkedDocumentSummary[];
   linkOptions?: RecordsSummaryData['linkOptions'];
   onSaved: () => void;
@@ -55,20 +58,18 @@ function CreateEditReminderForm({
   const [title, setTitle] = React.useState(reminder?.title || '');
   const [description, setDescription] = React.useState(reminder?.description || '');
   const [category, setCategory] = React.useState<ReminderCategory>(reminder?.category || 'CUSTOM');
-  const [dueDate, setDueDate] = React.useState(
-    reminder?.dueDate ? reminder.dueDate.split('T')[0] : () => {
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      return tomorrow.toISOString().split('T')[0];
-    }
-  );
+  const [dueDate, setDueDate] = React.useState(() => {
+    if (reminder?.dueDate) return reminder.dueDate.split('T')[0];
+    if (initialDueDate) return initialDueDate;
+    const tomorrow = new Date();
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    return tomorrow.toISOString().split('T')[0];
+  });
   const [leadDays, setLeadDays] = React.useState(String(reminder?.reminderLeadDays ?? 7));
   const [priority, setPriority] = React.useState<'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'>(reminder?.priority || 'MEDIUM');
   const [isRecurring, setIsRecurring] = React.useState(Boolean(reminder?.isRecurring));
   const [recurrenceRule, setRecurrenceRule] = React.useState<RecurrenceRule>((reminder?.recurrenceRule as RecurrenceRule) || 'MONTHLY');
   const [inAppNotify, setInAppNotify] = React.useState(reminder?.channels?.inApp !== false);
-  const [emailNotify, setEmailNotify] = React.useState(reminder?.channels?.email !== false);
-  const [pushNotify, setPushNotify] = React.useState(Boolean(reminder?.channels?.push));
 
   // Linking options
   const [selectedDocId, setSelectedDocId] = React.useState<string>(reminder?.documentId || '');
@@ -93,9 +94,14 @@ function CreateEditReminderForm({
 
     setSaving(true);
     try {
-      const payload: any = {
+      // The form presents one record link. Leave any other existing links untouched.
+      const recordId = (type: Exclude<typeof relatedType, 'NONE'>) => {
+        if (relatedType === type && relatedId) return relatedId;
+        return initialRelated.type === type ? null : undefined;
+      };
+      const payload = {
         title: title.trim(),
-        description: description.trim() || undefined,
+        description: description.trim() || (reminder?.description ? null : undefined),
         category,
         dueDate: new Date(dueDate).toISOString(),
         reminderLeadDays: parseInt(leadDays, 10) || 0,
@@ -104,14 +110,13 @@ function CreateEditReminderForm({
         recurrenceRule: isRecurring ? recurrenceRule : 'NONE',
         channels: {
           inApp: inAppNotify,
-          email: emailNotify,
-          push: pushNotify,
+          ...(!isEditing && { email: false, push: false }),
         },
-        documentId: selectedDocId || undefined,
-        subscriptionId: relatedType === 'SUBSCRIPTION' && relatedId ? relatedId : undefined,
-        billId: relatedType === 'BILL' && relatedId ? relatedId : undefined,
-        warrantyId: relatedType === 'WARRANTY' && relatedId ? relatedId : undefined,
-        assetId: relatedType === 'ASSET' && relatedId ? relatedId : undefined,
+        documentId: selectedDocId || (reminder?.documentId ? null : undefined),
+        subscriptionId: recordId('SUBSCRIPTION'),
+        billId: recordId('BILL'),
+        warrantyId: recordId('WARRANTY'),
+        assetId: recordId('ASSET'),
       };
 
       const endpoint = isEditing ? `/api/v1/reminders/${reminder!.id}` : '/api/v1/reminders';
@@ -187,7 +192,7 @@ function CreateEditReminderForm({
           </label>
           <select
             value={priority}
-            onChange={(e) => setPriority(e.target.value as any)}
+            onChange={(e) => setPriority(e.target.value as typeof priority)}
             className="w-full h-9 rounded-md border border-border bg-background px-3 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring text-foreground"
           >
             <option value="LOW">Low (Informational)</option>
@@ -290,24 +295,7 @@ function CreateEditReminderForm({
             />
             <span>In-App Alerts</span>
           </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={emailNotify}
-              onChange={(e) => setEmailNotify(e.target.checked)}
-              className="rounded border-border text-forest focus:ring-forest"
-            />
-            <span>Email Digest</span>
-          </label>
-          <label className="flex items-center gap-1.5 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={pushNotify}
-              onChange={(e) => setPushNotify(e.target.checked)}
-              className="rounded border-border text-forest focus:ring-forest"
-            />
-            <span>Push Notification</span>
-          </label>
+          <span className="text-muted-foreground">Email and push notifications are unavailable.</span>
         </div>
       </div>
 
@@ -339,7 +327,7 @@ function CreateEditReminderForm({
           <select
             value={relatedType}
             onChange={(e) => {
-              setRelatedType(e.target.value as any);
+              setRelatedType(e.target.value as typeof relatedType);
               setRelatedId('');
             }}
             className="w-full h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground"
@@ -433,6 +421,7 @@ export function CreateEditReminderDialog({
   open,
   onOpenChange,
   reminder,
+  initialDueDate,
   vaultDocuments = [],
   linkOptions = { subscriptions: [], bills: [], warranties: [], assets: [] },
   onSaved,
@@ -463,6 +452,7 @@ export function CreateEditReminderDialog({
           <CreateEditReminderForm
             key={reminder ? reminder.id : 'new'}
             reminder={reminder}
+            initialDueDate={initialDueDate}
             vaultDocuments={vaultDocuments}
             linkOptions={linkOptions}
             onSaved={onSaved}

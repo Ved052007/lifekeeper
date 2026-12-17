@@ -104,6 +104,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
   const [folderToDelete, setFolderToDelete] = useState<FolderOption | null>(null)
   const [docToMove, setDocToMove] = useState<DocumentItem | null>(null)
   const [docToEdit, setDocToEdit] = useState<DocumentItem | null>(null)
+  const [archiveError, setArchiveError] = useState<string | null>(null)
   const [docToDelete, setDocToDelete] = useState<DocumentItem | null>(null)
   const [docToPreview, setDocToPreview] = useState<DocumentItem | null>(null)
   const previewTrigger = useRef<HTMLElement | null>(null)
@@ -217,6 +218,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
 
   // Filter setters that reset pagination cleanly while keeping cached placeholder data
   const handleToggleArchived = () => {
+    setArchiveError(null)
     setCurrentPage(1)
     setShowArchived((prev) => !prev)
   }
@@ -276,35 +278,28 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
   }, [selectedFolderId, folders])
 
   // CRUD Handlers
-  const handleArchive = async (doc: DocumentItem) => {
+  const changeArchiveState = async (doc: DocumentItem, restore: boolean) => {
+    setArchiveError(null)
+    const fallback = restore ? 'Could not restore the document.' : 'Could not archive the document.'
     try {
       const res = await fetch(`/api/v1/documents/${doc.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workflowStatus: 'ARCHIVED' }),
+        body: JSON.stringify(restore ? { restore: true } : { workflowStatus: 'ARCHIVED' }),
       })
-      if (res.ok) {
-        loadDocuments()
+      if (!res.ok) {
+        const detail = res.status === 409 ? await res.json() : null
+        setArchiveError(detail?.error || fallback)
+        return
       }
-    } catch (err) {
-      console.error('Failed to archive document:', err)
+      loadDocuments()
+    } catch {
+      setArchiveError(fallback)
     }
   }
 
-  const handleRestore = async (doc: DocumentItem) => {
-    try {
-      const res = await fetch(`/api/v1/documents/${doc.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ restore: true, workflowStatus: 'DRAFT' }),
-      })
-      if (res.ok) {
-        loadDocuments()
-      }
-    } catch (err) {
-      console.error('Failed to restore document:', err)
-    }
-  }
+  const handleArchive = (doc: DocumentItem) => changeArchiveState(doc, false)
+  const handleRestore = (doc: DocumentItem) => changeArchiveState(doc, true)
 
   const handlePermanentDelete = async () => {
     if (!docToDelete) return
@@ -323,6 +318,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
 
   return (
     <div className="space-y-6">
+      {archiveError && <p role="alert" className="text-sm text-destructive">{archiveError}</p>}
       {/* 1. Header & Top Action Bar */}
       <div className="archive-page-heading">
         <div>

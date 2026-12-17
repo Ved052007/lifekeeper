@@ -290,17 +290,15 @@ export function computeNextRecurringDate(currentDueDate: Date, rule: RecurrenceR
       next.setUTCDate(next.getUTCDate() + 14);
       break;
     case 'MONTHLY':
-      next.setUTCMonth(next.getUTCMonth() + 1);
-      break;
     case 'QUARTERLY':
-      next.setUTCMonth(next.getUTCMonth() + 3);
-      break;
     case 'SEMI_ANNUAL':
-      next.setUTCMonth(next.getUTCMonth() + 6);
+    case 'ANNUAL': {
+      const months = { MONTHLY: 1, QUARTERLY: 3, SEMI_ANNUAL: 6, ANNUAL: 12 }[rule];
+      // Day zero of the following month is the target month's last valid day.
+      next.setUTCMonth(next.getUTCMonth() + months + 1, 0);
+      next.setUTCDate(Math.min(currentDueDate.getUTCDate(), next.getUTCDate()));
       break;
-    case 'ANNUAL':
-      next.setUTCFullYear(next.getUTCFullYear() + 1);
-      break;
+    }
     case 'NONE':
     default:
       break;

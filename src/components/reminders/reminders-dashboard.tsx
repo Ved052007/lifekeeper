@@ -80,11 +80,29 @@ export function RemindersDashboard({
 
   // Dialog states
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [initialDueDate, setInitialDueDate] = React.useState<string>();
   const [editingReminder, setEditingReminder] = React.useState<ReminderItem | null>(null);
   const [snoozeReminder, setSnoozeReminder] = React.useState<ReminderItem | null>(null);
   const [selectedReminder, setSelectedReminder] = React.useState<ReminderItem | null>(null);
-  const linkedReminderId = useSearchParams().get('record');
-  const closeDetails = useLinkedRecord('/api/v1/reminders', linkedReminderId, setSelectedReminder);
+  const searchParams = useSearchParams();
+  const linkedReminderId = searchParams.get('record') || searchParams.get('id');
+  const closeLinkedRecord = useLinkedRecord('/api/v1/reminders', linkedReminderId, setSelectedReminder);
+  function closeDetails() {
+    closeLinkedRecord();
+    // Assistant and notification links use id rather than the shared record parameter.
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('id')) {
+      url.searchParams.delete('id');
+      window.history.replaceState(null, '', url);
+    }
+  }
+
+  function createReminderOn(date?: string) {
+    setInitialDueDate(date);
+    setEditingReminder(null);
+    setCreateOpen(true);
+  }
+
   const [suggestionsOpen, setSuggestionsOpen] = React.useState(false);
   const [preferencesOpen, setPreferencesOpen] = React.useState(false);
   const [deleteTarget, setDeleteTarget] = React.useState<ReminderItem | null>(null);
@@ -290,10 +308,7 @@ export function RemindersDashboard({
             type="button"
             variant="forest"
             size="sm"
-            onClick={() => {
-              setEditingReminder(null);
-              setCreateOpen(true);
-            }}
+            onClick={() => createReminderOn()}
             className="gap-1.5 h-9 text-xs shadow-subtle"
           >
             <Plus className="size-3.5" />
@@ -452,10 +467,7 @@ export function RemindersDashboard({
         <CalendarView
           items={items}
           onSelectReminder={(r) => setSelectedReminder(r)}
-          onCreateOnDate={() => {
-            setEditingReminder(null);
-            setCreateOpen(true);
-          }}
+          onCreateOnDate={createReminderOn}
           onComplete={handleComplete}
           onSnooze={(r) => setSnoozeReminder(r)}
         />
@@ -489,10 +501,7 @@ export function RemindersDashboard({
                   : 'Schedule your first payment deadline, policy renewal, or warranty milestone.'
               }
               actionLabel="Create Reminder"
-              onAction={() => {
-                setEditingReminder(null);
-                setCreateOpen(true);
-              }}
+              onAction={() => createReminderOn()}
             />
           ) : (
             <div className="space-y-2.5">
@@ -635,6 +644,7 @@ export function RemindersDashboard({
         open={createOpen}
         onOpenChange={setCreateOpen}
         reminder={editingReminder}
+        initialDueDate={initialDueDate}
         vaultDocuments={summary.vaultDocuments}
         linkOptions={summary.linkOptions}
         onSaved={handleRefreshAll}

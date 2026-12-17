@@ -57,6 +57,7 @@ export async function GET(request: NextRequest) {
         where: {
           organizationId: orgId,
           deletedAt: null,
+          workflowStatus: { not: 'ARCHIVED' },
           OR: [
             { name: { contains: q, mode: 'insensitive' } },
             { summary: { contains: q, mode: 'insensitive' } },

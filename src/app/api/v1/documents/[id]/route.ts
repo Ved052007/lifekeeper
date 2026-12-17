@@ -1,4 +1,6 @@
-import type { Prisma } from '@prisma/client';
+import type { Prisma, WorkflowStatus } from '@prisma/client';
+import { processingSnapshot } from '@/lib/documents/processing-state';
+import { isInboxDocumentId } from '@/lib/inbox/contracts';
 import { DocumentUpdateSchema } from '@/lib/documents/update-schema';
 import { serializeDocument } from '@/lib/documents/document-response';
 import { DocumentRevisionError, updateDocumentRevisions } from '@/lib/documents/revisions';
@@ -517,6 +519,47 @@ function generateShareUrl(token: string): string {
   return `${baseUrl}/shared/${token}`
 }
 
+type ArchiveSource = {
+  workflowStatus: WorkflowStatus;
+  sharing: Prisma.JsonValue;
+  processing: Prisma.JsonValue;
+};
+
+function archiveFields(document: ArchiveSource) {
+  const processing = jsonObject(document.processing);
+  if (document.workflowStatus !== 'ARCHIVED') processing.beforeArchive = document.workflowStatus;
+  return {
+    workflowStatus: 'ARCHIVED' as const,
+    sharing: jsonInput({ ...jsonObject(document.sharing), share: null }),
+    processing: jsonInput(processing),
+  };
+}
+
+function restoreFields(document: ArchiveSource & { id: string; analysis: Prisma.JsonValue }) {
+  const processing = jsonObject(document.processing);
+  const previous = processing.beforeArchive;
+  delete processing.beforeArchive;
+  // Older archives have no saved state. Completed Inbox items must be reviewable.
+  const review = jsonObject(jsonObject(document.analysis).intelligence).reviewStatus;
+  let workflowStatus: WorkflowStatus = 'DRAFT';
+  if (previous === 'APPROVED' || previous === 'REJECTED' || previous === 'REVIEW' || previous === 'DRAFT') {
+    workflowStatus = previous;
+  } else if (review === 'APPROVED' || review === 'REJECTED') {
+    workflowStatus = review;
+  } else if (isInboxDocumentId(document.id) && processingSnapshot(processing).currentStatus === 'COMPLETED') {
+    workflowStatus = 'REVIEW';
+  }
+  return {
+    workflowStatus, deletedAt: null,
+    processing: jsonInput(processing),
+    sharing: jsonInput({ ...jsonObject(document.sharing), share: null }),
+  };
+}
+
+function archiveBusy(document: ArchiveSource) {
+  return ['QUEUED', 'PROCESSING', 'VECTORIZING'].includes(processingSnapshot(document.processing).currentStatus);
+}
+
 export async function PATCH(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -564,7 +607,7 @@ export async function PATCH(
       select: {
         id: true,
         organizationId: true,
-        uploadedById: true, deletedAt: true,
+        uploadedById: true, deletedAt: true, workflowStatus: true, updatedAt: true,
         name: true,
         tags: true,
         documentType: true,
@@ -586,7 +629,7 @@ export async function PATCH(
       )
     }
 
-    const isRestoreRequest = !section && body && body.restore === true && Boolean(existingDocument.deletedAt);
+    const isRestoreRequest = !section && body && body.restore === true && existingDocument.workflowStatus === 'ARCHIVED';
     const accessDoc = isRestoreRequest ? { ...existingDocument, deletedAt: null } : existingDocument;
 
     // Verify user has access to the document's organization
@@ -595,6 +638,10 @@ export async function PATCH(
         { success: false, error: 'Access denied' },
         { status: 403 }
       )
+    }
+
+    if (section === 'sharing' && existingDocument.workflowStatus === 'ARCHIVED') {
+      return NextResponse.json({ error: 'Restore the document before sharing it.' }, { status: 409 });
     }
 
     // Check if this is a section-based update (unified API)
@@ -614,6 +661,16 @@ export async function PATCH(
       return NextResponse.json({ success: false, error: 'Invalid document update', details: parsed.error.flatten() }, { status: 400 });
     }
     const updates = parsed.data;
+    const archiving = updates.workflowStatus === 'ARCHIVED' && !updates.restore;
+    if (updates.restore && !isRestoreRequest) {
+      return NextResponse.json({ error: 'Only archived documents can be restored.' }, { status: 409 });
+    }
+    if (archiving && archiveBusy(existingDocument)) {
+      return NextResponse.json({ error: 'Wait for document processing to finish before archiving.' }, { status: 409 });
+    }
+    if (existingDocument.workflowStatus === 'ARCHIVED' && updates.workflowStatus && !archiving && !updates.restore) {
+      return NextResponse.json({ error: 'Use restore to leave the archive.' }, { status: 409 });
+    }
     if (updates.folderId !== undefined && updates.folderId !== null) {
       const folder = await prisma.folder.findFirst({ where: { id: updates.folderId, organizationId: user.organizationId } });
       if (!folder) return NextResponse.json({ success: false, error: 'Target folder not found' }, { status: 404 });
@@ -624,7 +681,8 @@ export async function PATCH(
       ...(updates.documentType !== undefined && { documentType: updates.documentType as any }),
       ...(updates.description !== undefined && { description: updates.description }),
       ...(updates.workflowStatus !== undefined && { workflowStatus: updates.workflowStatus as any }),
-      ...(updates.restore === true && { deletedAt: null }),
+      ...(archiving && archiveFields(existingDocument)),
+      ...(updates.restore && restoreFields(existingDocument)),
       ...(updates.folderId !== undefined && { folder: updates.folderId === null ? { disconnect: true } : { connect: { id: updates.folderId } } }),
       updatedAt: new Date(),
       lastModified: new Date(),
@@ -669,7 +727,11 @@ export async function PATCH(
       const legacyAnalysis = jsonObject(updates.aiData.analysis);
       if (Object.keys(legacyAnalysis).length) updateData.analysis = jsonInput({ ...currentAnalysis, ...legacyAnalysis, ...updates.analysis });
     }
-    await prisma.document.update({ where: { id: documentId }, data: updateData });
+    await prisma.document.update({
+      where: { id: documentId, updatedAt: existingDocument.updatedAt },
+      data: updateData,
+    });
+    if (archiving || updates.restore) defaultVectorSearchCache.clear();
 
     // Fetch the complete updated document to return (same as GET endpoint)
     const completeDocument = await prisma.document.findUnique({
@@ -734,6 +796,9 @@ export async function PATCH(
     })
 
   } catch (caughtError) {
+    if ((caughtError as { code?: string } | null)?.code === 'P2025') {
+      return NextResponse.json({ error: 'Document changed. Refresh and retry.' }, { status: 409 });
+    }
     const error = normalizeError(caughtError);
     console.error('❌ PATCH error:', error)
     console.error('❌ PATCH error details:', {
@@ -911,7 +976,7 @@ async function updateEntitiesSection(documentId: string, body: any, action: stri
 async function updateSharingSection(documentId: string, body: any, action: string | null, user: { id: string; organizationId: string }) {
   const existingDocument = await prisma.document.findUnique({
     where: { id: documentId },
-    select: { sharing: true }
+    select: { sharing: true, updatedAt: true }
   })
 
   const currentSharing = (existingDocument?.sharing as any) || {
@@ -955,7 +1020,7 @@ async function updateSharingSection(documentId: string, body: any, action: strin
   }
 
   await prisma.document.update({
-    where: { id: documentId },
+    where: { id: documentId, updatedAt: existingDocument?.updatedAt, deletedAt: null, workflowStatus: { not: 'ARCHIVED' } },
     data: {
       sharing: currentSharing,
       updatedAt: new Date()
@@ -1187,6 +1252,7 @@ export async function DELETE(
         id: true,
         organizationId: true,
         uploadedById: true, sharing: true, deletedAt: true,
+        workflowStatus: true, updatedAt: true, processing: true,
         filePath: true,
         name: true,
         embeddings: true,
@@ -1211,14 +1277,12 @@ export async function DELETE(
     const permanent = request.nextUrl.searchParams.get('permanent') === 'true';
 
     if (!permanent) {
-      const currentSharing = jsonObject(document.sharing);
+      if (archiveBusy(document)) {
+        return NextResponse.json({ error: 'Wait for document processing to finish before archiving.' }, { status: 409 });
+      }
       const softDeletedDoc = await prisma.document.update({
-        where: { id: documentId },
-        data: {
-          deletedAt: new Date(),
-          workflowStatus: 'ARCHIVED',
-          sharing: jsonInput({ ...currentSharing, share: null }),
-        }
+        where: { id: documentId, updatedAt: document.updatedAt },
+        data: { ...archiveFields(document), deletedAt: new Date() }
       });
       defaultVectorSearchCache.clear();
 

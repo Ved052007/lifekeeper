@@ -3,8 +3,7 @@ import { processDueReminders } from '@/lib/reminders/scheduler';
 
 /**
  * Inngest Background Function: Process Scheduled Reminders
- * Runs periodically to evaluate due/overdue reminders, generate in-app notifications,
- * dispatch external alerts, and update lifecycle statuses with duplicate prevention.
+ * Evaluates reminders and persists in-app alerts. Failed deliveries can retry safely.
  */
 export const processScheduledReminders = inngest.createFunction(
   {
@@ -17,7 +16,9 @@ export const processScheduledReminders = inngest.createFunction(
   ],
   async ({ step }) => {
     const result = await step.run('evaluate-and-dispatch-reminders', async () => {
-      return await processDueReminders();
+      const run = await processDueReminders();
+      if (!run.success) throw new Error(`Reminder processing failed for ${run.errors.length} item(s)`);
+      return run;
     });
 
     return {

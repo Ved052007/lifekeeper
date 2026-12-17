@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { InvalidRecordLinkError } from '@/lib/records/service';
 import { requireRecordUser } from '@/lib/records/api-auth';
 import { CreateReminderInputSchema, ListRemindersQuerySchema } from '@/lib/reminders/types';
 import { listReminders, createReminder } from '@/lib/reminders/service';
@@ -50,8 +51,9 @@ export async function POST(request: NextRequest) {
     const item = await createReminder(user.organizationId, user.id, parsed.data);
     return NextResponse.json({ success: true, item }, { status: 201 });
   } catch (error) {
-    console.error('POST /api/v1/reminders error:', error);
-    const message = error instanceof Error ? error.message : 'Failed to create reminder';
-    return NextResponse.json({ error: message }, { status: 500 });
+    if (error instanceof InvalidRecordLinkError) {
+      return NextResponse.json({ error: 'One or more reminder links are unavailable.' }, { status: 400 });
+    }
+    return NextResponse.json({ error: 'Failed to create reminder' }, { status: 500 });
   }
 }

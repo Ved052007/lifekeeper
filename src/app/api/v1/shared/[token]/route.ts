@@ -8,7 +8,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!limit.success) return NextResponse.json({ error: 'Please try again later' }, { status: 429 });
   const { token } = await params;
   if (!/^[a-f0-9]{64}$/.test(token)) return NextResponse.json({ error: 'Link unavailable' }, { status: 404 });
-  const document = await prisma.document.findFirst({ where: { deletedAt: null, sharing: { path: ['share', 'shareToken'], equals: token } } });
+  const document = await prisma.document.findFirst({ where: { deletedAt: null, workflowStatus: { not: 'ARCHIVED' }, sharing: { path: ['share', 'shareToken'], equals: token } } });
   const share = (document?.sharing as any)?.share;
   if (!document || !isShareActive(share)) return NextResponse.json({ error: 'Link expired or unavailable' }, { status: 404 });
   const body = await request.json().catch(() => ({}));

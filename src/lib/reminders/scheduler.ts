@@ -1,5 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import type { LifeReminder, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { DeliveryRecord } from './types';
+import { jsonObject } from '@/lib/documents/processing-state';
+import { computeReminderDate } from '@/lib/records/schemas';
+import { getUserNotificationPreferences } from './service';
+import type { DeliveryRecord } from './types';
 
 export interface SchedulerProcessOptions {
   organizationId?: string;
@@ -39,180 +44,106 @@ export async function processDueReminders(
     durationMs: 0,
   };
 
+  const batchSize = 200;
+  let afterId: string | undefined;
+  const preferences = new Map<string, Awaited<ReturnType<typeof getUserNotificationPreferences>>>();
   try {
-    const where: any = {
-      status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
-    };
-    if (options.organizationId) {
-      where.organizationId = options.organizationId;
-    }
-
-    const reminders = await prisma.lifeReminder.findMany({
-      where,
-      include: {
-        user: { select: { id: true, email: true, firstName: true } },
-      },
-      take: 200,
-    });
-
-    result.totalEvaluated = reminders.length;
-
-    for (const rem of reminders) {
-      try {
-        const metadata = (rem.extractedMetadata as Record<string, any>) || {};
-        const deliveryHistory: DeliveryRecord[] = Array.isArray(metadata.deliveryHistory)
-          ? [...metadata.deliveryHistory]
-          : [];
-        const idempotencyKeys: string[] = Array.isArray(metadata.idempotencyKeys)
-          ? [...metadata.idempotencyKeys]
-          : [];
-
-        // 1. Snooze Check: If snoozed into the future, do not send notifications
-        if (metadata.snoozedUntil) {
-          const snoozedUntilDate = new Date(metadata.snoozedUntil);
-          if (now < snoozedUntilDate) {
+    // Keyset pagination remains stable when a reminder changes status during the scan.
+    for (;;) {
+      const reminders: LifeReminder[] = await prisma.lifeReminder.findMany({
+        where: {
+          organizationId: options.organizationId,
+          organization: { deletedAt: null },
+          status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
+          OR: [{ reminderDate: { lte: now } }, { dueDate: { lte: now } }, { reminderDate: null }],
+          ...(afterId ? { id: { gt: afterId } } : {}),
+        },
+        orderBy: { id: 'asc' },
+        take: batchSize,
+      });
+      result.totalEvaluated += reminders.length;
+      for (const rem of reminders) {
+        try {
+          const metadata = jsonObject(rem.extractedMetadata);
+          const snooze = typeof metadata.snoozedUntil === 'string' ? metadata.snoozedUntil : null;
+          if (snooze && new Date(snooze) > now) {
             result.skippedDueToSnooze++;
             continue;
           }
-        }
 
-        const due = new Date(rem.dueDate);
-        const reminderDate = rem.reminderDate ? new Date(rem.reminderDate) : null;
-        const isPastDue = now > due;
-        const isWithinLeadTime = reminderDate ? now >= reminderDate : isPastDue;
-
-        // 2. Status Transition Evaluation
-        let newStatus = rem.status;
-        if (isPastDue && rem.status !== 'OVERDUE') {
-          newStatus = 'OVERDUE';
-        } else if (!isPastDue && isWithinLeadTime && rem.status === 'UPCOMING') {
-          newStatus = 'DUE_SOON';
-        }
-
-        let statusChanged = false;
-        if (newStatus !== rem.status) {
-          statusChanged = true;
-          result.statusUpdates++;
-        }
-
-        // 3. Notification Generation & Duplicate Prevention
-        if (isWithinLeadTime && !options.dryRun) {
-          const threshold = isPastDue ? 'OVERDUE' : 'DUE_SOON';
-          const dueDateKey = due.toISOString().slice(0, 10);
-          const idempotencyKey = `rem_${rem.id}_${threshold}_${dueDateKey}`;
-
-          if (idempotencyKeys.includes(idempotencyKey)) {
-            // Already delivered for this threshold milestone
-            result.skippedDuplicate++;
-            if (statusChanged) {
-              await prisma.lifeReminder.update({
-                where: { id: rem.id },
-                data: { status: newStatus },
-              });
-            }
+          // Older approvals persisted a lead time but no concrete alert date.
+          const alertDate = rem.reminderDate ?? computeReminderDate(rem.dueDate, rem.reminderLeadDays);
+          const overdue = now > rem.dueDate;
+          if (!overdue && now < alertDate) continue;
+          const status = overdue ? 'OVERDUE' : 'DUE_SOON';
+          const changed = status !== rem.status;
+          const milestone = `rem_${rem.id}_${status}_${rem.dueDate.toISOString().slice(0, 10)}`;
+          const key = snooze ? `${milestone}_${snooze}` : milestone;
+          const keys = Array.isArray(metadata.idempotencyKeys) ? metadata.idempotencyKeys : [];
+          const duplicate = keys.includes(key);
+          if (duplicate) result.skippedDuplicate++;
+          if (options.dryRun) {
+            if (changed) result.statusUpdates++;
             continue;
           }
 
-          // Format alert notification
-          const channels = (rem.reminderChannels as any) || { inApp: true, email: true };
-          const urgencyPrefix = isPastDue ? '⚠️ OVERDUE: ' : '🔔 REMINDER: ';
-          const dateDesc = isPastDue
-            ? `was due on ${due.toLocaleDateString()}`
-            : `is due on ${due.toLocaleDateString()}`;
-          const message = `${rem.title} ${dateDesc}.${rem.description ? ` Details: ${rem.description}` : ''}`;
-
-          let notificationId: string | undefined;
-
-          // Dispatch in-app notification if channel enabled
-          if (channels.inApp !== false) {
-            try {
-              const priorityValue = rem.priority === 'CRITICAL' ? 'URGENT' : (rem.priority as any) || 'HIGH';
-              const inAppNotif = await prisma.notification.create({
-                data: {
-                  organizationId: rem.organizationId,
-                  userId: rem.userId,
-                  type: 'SYSTEM',
-                  category: isPastDue ? 'BILLING' : 'GENERAL',
-                  title: `${urgencyPrefix}${rem.title}`,
-                  message,
-                  actionUrl: `/reminders?id=${rem.id}`,
-                  priority: priorityValue,
-                  metadata: {
-                    reminderId: rem.id,
-                    dueDate: rem.dueDate.toISOString(),
-                    threshold,
-                    idempotencyKey,
-                  },
-                },
-              });
-
-              await prisma.notificationUserStatus.create({
-                data: {
-                  notificationId: inAppNotif.id,
-                  userId: rem.userId,
-                },
-              });
-
-              notificationId = inAppNotif.id;
-              result.notificationsCreated++;
-
-              deliveryHistory.push({
-                id: `del_inapp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                channel: 'inApp',
-                status: 'DELIVERED',
-                deliveredAt: now.toISOString(),
-                notificationId,
-                idempotencyKey,
-              });
-            } catch (inAppErr) {
-              deliveryHistory.push({
-                id: `del_inapp_${Date.now()}_err`,
-                channel: 'inApp',
-                status: 'FAILED',
-                deliveredAt: now.toISOString(),
-                error: inAppErr instanceof Error ? inAppErr.message : 'In-app notification creation failed',
-                idempotencyKey,
-              });
-            }
+          const where = { id: rem.id, organizationId: rem.organizationId, updatedAt: rem.updatedAt, status: rem.status };
+          let notify = !duplicate && jsonObject(rem.reminderChannels).inApp !== false;
+          if (notify) {
+            const prefs = preferences.get(rem.userId) ?? await getUserNotificationPreferences(rem.userId, rem.organizationId);
+            preferences.set(rem.userId, prefs);
+            notify = prefs.inApp && (!overdue || prefs.notifyOnOverdue);
+          }
+          if (!notify) {
+            if (changed) result.statusUpdates += (await prisma.lifeReminder.updateMany({ where, data: { status } })).count;
+            continue;
           }
 
-          // Handle external delivery simulation / recording
-          if (channels.email && rem.user?.email) {
-            result.externalDeliveries++;
-            deliveryHistory.push({
-              id: `del_email_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              channel: 'email',
-              status: 'DELIVERED',
-              deliveredAt: now.toISOString(),
-              recipient: rem.user.email,
-              idempotencyKey,
+          // The claim, alert and read status commit together. A failed write leaves the key available for retry.
+          const notificationId = randomUUID();
+          const history = Array.isArray(metadata.deliveryHistory) ? metadata.deliveryHistory : [];
+          const delivery: DeliveryRecord = {
+            id: notificationId, notificationId, channel: 'inApp', status: 'DELIVERED',
+            deliveredAt: now.toISOString(), idempotencyKey: key,
+          };
+          const committed = await prisma.$transaction(async tx => {
+            const claimed = await tx.lifeReminder.updateMany({
+              where,
+              data: {
+                status,
+                extractedMetadata: {
+                  ...metadata, idempotencyKeys: [...keys, key], deliveryHistory: [...history, delivery],
+                  lastNotifiedAt: now.toISOString(),
+                } as Prisma.InputJsonValue,
+              },
             });
+            if (!claimed.count) return false;
+            const date = rem.dueDate.toISOString().slice(0, 10);
+            await tx.notification.create({
+              data: {
+                id: notificationId, organizationId: rem.organizationId, userId: rem.userId,
+                type: 'SYSTEM', category: 'GENERAL',
+                title: `${overdue ? 'Overdue' : 'Reminder'}: ${rem.title}`,
+                message: `${rem.title} ${overdue ? 'was' : 'is'} due on ${date}.`,
+                actionUrl: `/reminders?record=${encodeURIComponent(rem.id)}`,
+                priority: rem.priority === 'CRITICAL' ? 'URGENT' : rem.priority,
+                metadata: { reminderId: rem.id, dueDate: rem.dueDate.toISOString(), threshold: status, idempotencyKey: key },
+              },
+            });
+            await tx.notificationUserStatus.create({ data: { notificationId, userId: rem.userId } });
+            return true;
+          });
+          if (committed) {
+            result.notificationsCreated++;
+            if (changed) result.statusUpdates++;
           }
-
-          idempotencyKeys.push(idempotencyKey);
-          metadata.deliveryHistory = deliveryHistory;
-          metadata.idempotencyKeys = idempotencyKeys;
-          metadata.lastNotifiedAt = now.toISOString();
-
-          await prisma.lifeReminder.update({
-            where: { id: rem.id },
-            data: {
-              status: newStatus,
-              extractedMetadata: metadata,
-            },
-          });
-        } else if (statusChanged && !options.dryRun) {
-          await prisma.lifeReminder.update({
-            where: { id: rem.id },
-            data: { status: newStatus },
-          });
+        } catch (err) {
+          result.success = false;
+          result.errors.push({ reminderId: rem.id, error: err instanceof Error ? err.message : 'Reminder processing failed' });
         }
-      } catch (itemErr) {
-        result.errors.push({
-          reminderId: rem.id,
-          error: itemErr instanceof Error ? itemErr.message : String(itemErr),
-        });
       }
+      if (reminders.length < batchSize) break;
+      afterId = reminders[reminders.length - 1].id;
     }
   } catch (err) {
     result.success = false;

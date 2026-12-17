@@ -194,6 +194,9 @@ TOTAL AMOUNT DUE: $485.50 USD
             userId: 'user-123',
             documentId: 'doc-invoice-123',
             dueDate: new Date('2025-05-12'),
+            reminderDate: new Date('2025-05-05'),
+            reminderLeadDays: 7,
+            title: 'Pay ACME INDUSTRIAL SUPPLIES INC.: $450.00',
             priority: 'HIGH',
             status: 'UPCOMING',
           }),
@@ -213,6 +216,35 @@ TOTAL AMOUNT DUE: $485.50 USD
           }),
         })
       );
+    });
+
+    test('approval retries are idempotent but changed inputs conflict', async () => {
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+        analysis: { intelligence: { reviewStatus: 'APPROVED', amount: { value: 450 } } },
+      });
+      const approve = (amount: number) => approveDocumentIntelligence('doc', 'org', 'user', {
+        amount, createReminder: true, createAsset: false,
+      });
+      await expect(approve(450)).resolves.toMatchObject({ alreadyApproved: true });
+      await expect(approve(500)).rejects.toThrow('Already approved');
+      expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
+      expect(prisma.document.update).not.toHaveBeenCalled();
+    });
+
+    test('uses the reviewed currency and prefers renewal over expiration for a policy', async () => {
+      (prisma.document.findFirst as jest.Mock).mockResolvedValue({ id: 'doc', analysis: {} });
+      (prisma.document.update as jest.Mock).mockResolvedValue({ id: 'doc' });
+      const input = { amount: 650, currency: 'INR', issuer: 'Example', createReminder: true, createAsset: false };
+      await approveDocumentIntelligence('doc', 'org', 'user', { ...input, dueDate: '2027-01-10' });
+      expect(prisma.lifeReminder.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ title: 'Pay Example: ₹650.00' }),
+      });
+      await approveDocumentIntelligence('doc', 'org', 'user', {
+        ...input, renewalDate: '2027-01-05', expirationDate: '2027-02-01',
+      });
+      expect(prisma.lifeReminder.create).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({ dueDate: new Date('2027-01-05'), reminderDate: new Date('2026-12-29') }),
+      });
     });
 
     test('4. Document retains its original source file and extracted text', async () => {

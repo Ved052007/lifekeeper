@@ -23,7 +23,9 @@ test('partial channel updates preserve the omitted delivery options', () => {
 
 jest.mock('@/lib/db', () => ({
   prisma: {
+    $transaction: jest.fn(),
     lifeReminder: {
+      updateMany: jest.fn(),
       findMany: jest.fn(),
       findFirst: jest.fn(),
       count: jest.fn(),
@@ -65,6 +67,8 @@ const USER_ID = 'user-lifekeeper-test-1';
 describe("Lifekeeper's Reminders & Timeline Module", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma.$transaction as jest.Mock).mockImplementation(run => run(prisma));
+    (prisma.lifeReminder.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
   });
 
   // ===========================================================================
@@ -580,22 +584,21 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValueOnce([reminderRecord]);
     (prisma.notification.create as jest.Mock).mockResolvedValueOnce({ id: 'notif_123' });
     (prisma.notificationUserStatus.create as jest.Mock).mockResolvedValueOnce({});
-    (prisma.lifeReminder.update as jest.Mock).mockResolvedValueOnce({});
 
     // First run: Should generate notification and record delivery
     const run1 = await processDueReminders({ organizationId: ORG_ID });
     expect(run1.notificationsCreated).toBe(1);
-    expect(run1.externalDeliveries).toBe(1);
+    expect(run1.externalDeliveries).toBe(0);
     expect(prisma.notification.create).toHaveBeenCalledTimes(1);
 
     // Verify idempotency payload was updated
-    const updateCallArg = (prisma.lifeReminder.update as jest.Mock).mock.calls[0][0].data;
+    const updateCallArg = (prisma.lifeReminder.updateMany as jest.Mock).mock.calls[0][0].data;
     const history = updateCallArg.extractedMetadata.deliveryHistory;
-    expect(history.length).toBe(2); // inApp + email
-    expect(history[0].channel).toBe('inApp');
-    expect(history[0].status).toBe('DELIVERED');
-    expect(history[1].channel).toBe('email');
-    expect(history[1].status).toBe('DELIVERED');
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ channel: 'inApp', status: 'DELIVERED' });
+    expect(prisma.notification.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ id: history[0].notificationId, actionUrl: '/reminders?record=rem_sched_1' }),
+    });
 
     // Second run with already recorded idempotency key: Should SKIP duplicate!
     const updatedReminderRecord = {
@@ -609,5 +612,53 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     expect(run2.notificationsCreated).toBe(0);
     expect(run2.skippedDuplicate).toBe(1);
     expect(prisma.notification.create).toHaveBeenCalledTimes(1); // not called again!
+  });
+
+  describe('scheduled in-app delivery', () => {
+    const now = new Date('2027-03-01T10:00:00Z');
+    const due = {
+      id: 'z', title: 'Policy', organizationId: ORG_ID, userId: USER_ID,
+      updatedAt: now, dueDate: new Date('2027-03-05'), status: 'UPCOMING',
+      reminderDate: null, reminderLeadDays: 7, priority: 'HIGH',
+    };
+    const find = prisma.lifeReminder.findMany as jest.Mock;
+
+    test('drains full pages and evaluates legacy reminders using their lead time', async () => {
+      const future = Array.from({ length: 200 }, (_, n) => ({
+        ...due, id: String(n).padStart(3, '0'), dueDate: new Date('2027-06-01'),
+      }));
+      find.mockResolvedValueOnce(future).mockResolvedValueOnce([due]);
+      const result = await processDueReminders({ now, organizationId: ORG_ID });
+      expect(result).toMatchObject({ totalEvaluated: 201, notificationsCreated: 1 });
+      expect(find.mock.calls[1][0].where).toMatchObject({ organizationId: ORG_ID, id: { gt: '199' } });
+    });
+
+    test('a failed alert is retryable and a lost claim creates no alert', async () => {
+      find.mockResolvedValueOnce([due]).mockResolvedValueOnce([due]).mockResolvedValueOnce([due]);
+      (prisma.notification.create as jest.Mock).mockRejectedValueOnce(new Error('Temporary failure'));
+      expect(await processDueReminders({ now })).toMatchObject({ success: false, notificationsCreated: 0 });
+      expect(await processDueReminders({ now })).toMatchObject({ success: true, notificationsCreated: 1 });
+      (prisma.lifeReminder.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+      expect((await processDueReminders({ now })).notificationsCreated).toBe(0);
+      expect(prisma.notification.create).toHaveBeenCalledTimes(2);
+    });
+
+    test('a snooze creates one new occurrence within the same threshold', async () => {
+      const metadata = { idempotencyKeys: ['rem_z_DUE_SOON_2027-03-05'], snoozedUntil: now.toISOString() };
+      const row = { ...due, extractedMetadata: metadata };
+      find.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+      expect((await processDueReminders({ now: new Date(now.getTime() - 1) })).skippedDueToSnooze).toBe(1);
+      expect((await processDueReminders({ now })).notificationsCreated).toBe(1);
+      const saved = (prisma.lifeReminder.updateMany as jest.Mock).mock.calls[0][0].data;
+      find.mockResolvedValueOnce([{ ...row, ...saved }]);
+      expect((await processDueReminders({ now })).skippedDuplicate).toBe(1);
+    });
+
+    test('respects disabled in-app preferences and never simulates email', async () => {
+      find.mockResolvedValueOnce([{ ...due, reminderChannels: { email: true, inApp: true } }]);
+      (prisma.notificationPreference.findFirst as jest.Mock).mockResolvedValueOnce({ inApp: false });
+      expect(await processDueReminders({ now })).toMatchObject({ notificationsCreated: 0, externalDeliveries: 0 });
+      expect(prisma.notification.create).not.toHaveBeenCalled();
+    });
   });
 });

@@ -25,6 +25,8 @@ const DOCUMENT_SUMMARY_SELECT = {
   createdAt: true,
 } as const;
 
+export class InvalidRecordLinkError extends Error {}
+
 export type RecordCreateOptions = {
   verifiedDocumentIds?: string[];
   verifiedRecordIds?: {
@@ -56,12 +58,13 @@ export async function verifyTenantDocuments(
       id: { in: toVerify },
       organizationId,
       deletedAt: null,
+      workflowStatus: { not: 'ARCHIVED' },
     },
     select: { id: true },
   });
 
   if (found.length !== toVerify.length) {
-    throw new Error('One or more linked documents were not found in your vault');
+    throw new InvalidRecordLinkError('One or more linked documents were not found in your vault');
   }
   return uniqueIds;
 }
@@ -93,7 +96,7 @@ async function verifyTenantOptionalWarranty(
     where: { id: warrantyId, organizationId },
     select: { id: true },
   });
-  if (!found) throw new Error('Linked warranty record not found in your workspace');
+  if (!found) throw new InvalidRecordLinkError('Linked warranty record not found in your workspace');
   return found.id;
 }
 
@@ -109,7 +112,7 @@ async function verifyTenantOptionalAsset(
     where: { id: assetId, organizationId },
     select: { id: true },
   });
-  if (!found) throw new Error('Linked asset record not found in your workspace');
+  if (!found) throw new InvalidRecordLinkError('Linked asset record not found in your workspace');
   return found.id;
 }
 
@@ -125,7 +128,7 @@ async function verifyTenantOptionalSubscription(
     where: { id: subscriptionId, organizationId },
     select: { id: true },
   });
-  if (!found) throw new Error('Linked subscription record not found in your workspace');
+  if (!found) throw new InvalidRecordLinkError('Linked subscription record not found in your workspace');
   return found.id;
 }
 
@@ -141,7 +144,7 @@ async function verifyTenantOptionalBill(
     where: { id: billId, organizationId },
     select: { id: true },
   });
-  if (!found) throw new Error('Linked bill record not found in your workspace');
+  if (!found) throw new InvalidRecordLinkError('Linked bill record not found in your workspace');
   return found.id;
 }
 
@@ -882,6 +885,20 @@ export async function listImportantDates(
       totalPages: Math.max(1, Math.ceil(total / params.limit)),
     },
   };
+}
+
+type ReminderLinks = Pick<z.infer<typeof UpdateImportantDateSchema>,
+  'documentId' | 'assetId' | 'subscriptionId' | 'billId' | 'warrantyId'>;
+
+/** Only supplied links are checked. Omitted fields stay untouched on partial updates. */
+export async function verifyReminderLinks(organizationId: string, data: ReminderLinks) {
+  await Promise.all([
+    verifyTenantOptionalDoc(organizationId, data.documentId),
+    verifyTenantOptionalAsset(organizationId, data.assetId),
+    verifyTenantOptionalSubscription(organizationId, data.subscriptionId),
+    verifyTenantOptionalBill(organizationId, data.billId),
+    verifyTenantOptionalWarranty(organizationId, data.warrantyId),
+  ]);
 }
 
 export async function createImportantDate(

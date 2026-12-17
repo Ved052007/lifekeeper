@@ -1,4 +1,5 @@
 import { prisma } from '@/lib/db';
+import { computeReminderDate, formatRecordCurrency } from '@/lib/records/schemas';
 import type { Prisma } from '@prisma/client';
 import { jsonObject, processingSnapshot, processingTransaction, ProcessingConflictError } from '@/lib/documents/processing-state';
 import {
@@ -123,7 +124,14 @@ export async function approveDocumentIntelligence(
       throw new ProcessingConflictError('Refresh the document and approve the latest extracted details');
     }
     if (existingIntel.reviewStatus === 'APPROVED') {
-      return { success: true, document, intelligence: existingIntel, createdReminder: null, createdAsset: null };
+      // A retry can acknowledge the saved approval, but must never claim to apply edits.
+      const changed = Object.entries(input).some(([key, value]) => {
+        if (['sourceGeneration', 'createReminder', 'createAsset'].includes(key)) return false;
+        const saved = key === 'summary' ? existingIntel.summary : jsonObject(existingIntel[key as keyof ExtractedIntelligence]).value;
+        return JSON.stringify(saved ?? null) !== JSON.stringify(value ?? null);
+      });
+      if (changed) throw new ProcessingConflictError('Already approved. Open the linked record to make changes.');
+      return { success: true, alreadyApproved: true, document, intelligence: existingIntel, createdReminder: null, createdAsset: null };
     }
 
     // Merge approved and edited values
@@ -150,36 +158,39 @@ export async function approveDocumentIntelligence(
       const targetDate = dueDate || renewalDate || expirationDate;
       if (targetDate) {
         const parsedDate = new Date(targetDate);
-        if (!isNaN(parsedDate.getTime())) {
-          const isDue = Boolean(dueDate);
-          const reminderTitle = isDue
-            ? `Pay ${issuer || vendor || 'Bill'}${amount ? `: $${amount.toFixed(2)}` : ''}`
-            : `${issuer || vendor || 'Document'} ${renewalDate ? 'Renewal' : 'Expiration'}`;
+        if (!Number.isFinite(parsedDate.getTime())) {
+          throw new ProcessingConflictError('Choose a valid reminder date before approving');
+      }
+        const isDue = Boolean(dueDate);
+        const reminderTitle = isDue
+          ? `Pay ${issuer || vendor || 'Bill'}${amount != null ? `: ${formatRecordCurrency(amount, currency)}` : ''}`
+          : `${issuer || vendor || 'Document'} ${renewalDate ? 'Renewal' : 'Expiration'}`;
 
-          createdReminder = await tx.lifeReminder.create({
-            data: {
-              organizationId,
-              userId,
-              documentId,
-              title: reminderTitle,
-              description: `${classification} record (${invoiceNumber || policyNumber || document.name})`,
-              category: mapClassificationToLifeCategory(classification),
-              dueDate: parsedDate,
-              priority: isDue ? 'HIGH' : 'MEDIUM',
-              status: 'UPCOMING',
-              extractedMetadata: {
-                invoiceNumber,
-                policyNumber,
-                amount,
-                currency,
-                issuer,
-                vendor,
-                approvedAt: now,
-              },
+        createdReminder = await tx.lifeReminder.create({
+          data: {
+            organizationId,
+            userId,
+            documentId,
+            title: reminderTitle,
+            description: `${classification} record (${invoiceNumber || policyNumber || document.name})`,
+            category: mapClassificationToLifeCategory(classification),
+            dueDate: parsedDate,
+            reminderLeadDays: 7,
+            reminderDate: computeReminderDate(parsedDate, 7),
+            reminderChannels: { inApp: true, email: false },
+            priority: isDue ? 'HIGH' : 'MEDIUM',
+            status: 'UPCOMING',
+            extractedMetadata: {
+              invoiceNumber,
+              policyNumber,
+              amount,
+              currency,
+              issuer,
+              vendor,
+              approvedAt: now,
             },
-          });
-        }
-
+          },
+        });
       }
     }
 
@@ -342,6 +353,7 @@ export async function approveDocumentIntelligence(
 
     return {
       success: true,
+      alreadyApproved: false,
       document: updatedDoc,
       intelligence: updatedIntelligence,
       createdReminder,

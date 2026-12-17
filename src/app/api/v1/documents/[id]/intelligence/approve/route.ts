@@ -46,7 +46,8 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      message: 'Document intelligence approved and personal records updated',
+      message: result.alreadyApproved ? 'Document was already approved' : 'Document approved',
+      alreadyApproved: result.alreadyApproved,
       documentId: result.document.id,
       intelligence: result.intelligence,
       createdReminder: result.createdReminder,
