@@ -59,3 +59,27 @@ test('approval locks edits, leaves citations and conversion available and report
   expect(screen.getByText(/Expires May 1/)).toBeVisible()
 })
 
+
+test('editing approved details is explicit, cancellable and tied to the saved review', async () => {
+  const reviewedAt = '2026-12-18T00:00:00.000Z'
+  const saved = { ...intelligence, reviewStatus: 'APPROVED', reviewedAt, summary: 'Original' }
+  const send = jest.fn().mockResolvedValue({
+    ok: true, json: async () => ({ intelligence: { ...saved, summary: 'Corrected' } }),
+  })
+  global.fetch = send
+  render(<VaultDocumentReview documentId="test-doc" initialDocument={{ name: 'Example.txt', analysis: { intelligence: saved } }} />)
+  const summary = screen.getByLabelText('Document Summary')
+  fireEvent.click(screen.getByRole('button', { name: 'Edit document details' }))
+  fireEvent.change(summary, { target: { value: 'Discard' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel edits' }))
+  expect(summary).toHaveValue('Original')
+  expect(send).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Edit document details' }))
+  fireEvent.change(summary, { target: { value: 'Corrected' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Save document details' }))
+  expect(await screen.findByText(/Document details saved/)).toBeVisible()
+  expect(JSON.parse(send.mock.calls[0][1].body)).toMatchObject({
+    previousReview: reviewedAt, createAsset: false, createReminder: false, summary: 'Corrected',
+  })
+  expect(summary).toHaveAttribute('readonly')
+})

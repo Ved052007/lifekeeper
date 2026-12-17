@@ -14,6 +14,8 @@ import {
   getReminderSuggestions,
   approveReminderSuggestion,
 } from '@/lib/reminders/ai-suggestions';
+import { sendReminderEmail } from '@/lib/reminders/email';
+jest.mock('@/lib/reminders/email', () => ({ sendReminderEmail: jest.fn() }));
 import { processDueReminders } from '@/lib/reminders/scheduler';
 import { prisma } from '@/lib/db';
 
@@ -37,6 +39,7 @@ jest.mock('@/lib/db', () => ({
       findMany: jest.fn(),
     },
     personalBill: {
+      findFirst: jest.fn(),
       findMany: jest.fn(),
     },
     personalWarranty: {
@@ -110,6 +113,7 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
       warranty: null,
     };
 
+    (prisma.document.findMany as jest.Mock).mockResolvedValueOnce([{ id: 'doc_policy_1' }]);
     (prisma.lifeReminder.create as jest.Mock).mockResolvedValueOnce(mockCreated);
 
     const reminder = await createReminder(ORG_ID, USER_ID, {
@@ -458,6 +462,7 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
       completedAt: null,
       billId: 'bill_verizon',
     };
+    (prisma.personalBill.findFirst as jest.Mock).mockResolvedValueOnce({ id: 'bill_verizon' });
     (prisma.lifeReminder.create as jest.Mock).mockResolvedValueOnce(createdMock);
 
     const approved = await approveReminderSuggestion(ORG_ID, USER_ID, {
@@ -586,15 +591,17 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
     (prisma.notificationUserStatus.create as jest.Mock).mockResolvedValueOnce({});
 
     // First run: Should generate notification and record delivery
+    jest.mocked(sendReminderEmail).mockResolvedValueOnce('receipt');
     const run1 = await processDueReminders({ organizationId: ORG_ID });
     expect(run1.notificationsCreated).toBe(1);
-    expect(run1.externalDeliveries).toBe(0);
+    expect(run1.externalDeliveries).toBe(1);
     expect(prisma.notification.create).toHaveBeenCalledTimes(1);
 
     // Verify idempotency payload was updated
-    const updateCallArg = (prisma.lifeReminder.updateMany as jest.Mock).mock.calls[0][0].data;
+    const updateCallArg = (prisma.lifeReminder.updateMany as jest.Mock).mock.calls[1][0].data;
     const history = updateCallArg.extractedMetadata.deliveryHistory;
-    expect(history).toHaveLength(1);
+    expect(history).toHaveLength(2);
+    expect(history[1]).toMatchObject({ channel: 'email', status: 'ACCEPTED', providerId: 'receipt' });
     expect(history[0]).toMatchObject({ channel: 'inApp', status: 'DELIVERED' });
     expect(prisma.notification.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ id: history[0].notificationId, actionUrl: '/reminders?record=rem_sched_1' }),
@@ -661,4 +668,24 @@ describe("Lifekeeper's Reminders & Timeline Module", () => {
       expect(prisma.notification.create).not.toHaveBeenCalled();
     });
   });
+});
+
+test('retrying a failed email leaves successful in-app delivery alone', async () => {
+  jest.clearAllMocks();
+  (prisma.$transaction as jest.Mock).mockImplementation(run => run(prisma));
+  (prisma.lifeReminder.updateMany as jest.Mock).mockResolvedValue({ count: 1 });
+  const record = { id: 'retry', organizationId: ORG_ID, userId: USER_ID, title: 'Due',
+    user: { email: 'fixture@example.test' }, reminderLeadDays: 7, dueDate: new Date('2024-12-01'), status: 'OVERDUE',
+    reminderChannels: { email: true, inApp: true }, extractedMetadata: {} };
+  (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValue([record]);
+  (prisma.notification.create as jest.Mock).mockResolvedValue({ id: 'notification' });
+  jest.mocked(sendReminderEmail).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('accepted');
+  expect(await processDueReminders()).toMatchObject({ success: false, notificationsCreated: 1, externalDeliveries: 0 });
+  record.extractedMetadata = (prisma.lifeReminder.updateMany as jest.Mock).mock.calls[1][0].data.extractedMetadata;
+  expect(record.extractedMetadata).toMatchObject({ idempotencyKeys: [], deliveryHistory: [
+    { channel: 'inApp', status: 'DELIVERED' }, { channel: 'email', status: 'FAILED' },
+  ] });
+  expect(await processDueReminders()).toMatchObject({ success: true, notificationsCreated: 0, externalDeliveries: 1 });
+  expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(sendReminderEmail).mock.calls[1][2]).toBe(jest.mocked(sendReminderEmail).mock.calls[0][2]);
 });

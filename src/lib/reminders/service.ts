@@ -637,7 +637,7 @@ export async function getUserNotificationPreferences(
 ): Promise<NotificationPreferences> {
   const [pref, orgSetting] = await Promise.all([
     prisma.notificationPreference.findFirst({
-      where: { userId, category: 'GENERAL' },
+      where: { userId, organizationId, category: 'GENERAL' },
     }),
     prisma.organizationSettings
       ?.findUnique?.({

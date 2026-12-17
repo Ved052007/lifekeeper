@@ -1,12 +1,4 @@
-/**
- * Account Deletion API
- * 
- * Handles account deletion requests following industry best practices:
- * - Immediate soft delete with PII anonymization
- * - Subscription cancellation and cleanup
- * - Scheduled hard deletion after grace period
- * - GDPR and financial compliance
- */
+/** Request or inspect scheduled account deletion. */
 
 import { auth, currentUser } from '@clerk/nextjs/server';
 import { NextRequest, NextResponse } from 'next/server';
@@ -18,7 +10,7 @@ import { z } from 'zod';
 const deletionRequestSchema = z.object({
   reason: z.string().optional(),
   confirmText: z.string().min(1, 'Confirmation text is required'),
-  gracePeriodDays: z.number().min(1).max(90).optional()
+  gracePeriodDays: z.number().int().min(1).max(90).optional()
 });
 
 /**
@@ -28,8 +20,7 @@ const deletionRequestSchema = z.object({
  *     summary: Request account deletion
  *     description: |
  *       Initiates account deletion process following industry best practices.
- *       - Immediately cancels active subscriptions
- *       - Soft deletes and anonymizes PII data
+ *       - Keeps the account and billing active until the recovery deadline
  *       - Schedules hard deletion after grace period (default 30 days)
  *       - Retains billing/compliance data as required by law
  *     tags: [Account Management]
@@ -70,7 +61,7 @@ const deletionRequestSchema = z.object({
  *                   type: string
  *                 status:
  *                   type: string
- *                   enum: [SOFT_DELETED]
+ *                   enum: [SCHEDULED]
  *                 softDeletedAt:
  *                   type: string
  *                   format: date-time
@@ -121,7 +112,7 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null },
       select: { 
         id: true,
         organizationId: true,
@@ -259,7 +250,7 @@ export async function GET() {
 
     // Get user's organization
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
+      where: { clerkId: user.id, deletedAt: null },
       select: { organizationId: true }
     });
 

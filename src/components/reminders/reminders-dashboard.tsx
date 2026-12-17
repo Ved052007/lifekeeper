@@ -54,6 +54,7 @@ export function RemindersDashboard({
   const { isLoaded: isAuthLoaded, userId } = useAuth();
   // View states
   const [viewMode, setViewMode] = React.useState<TimelineViewMode>('upcoming');
+  const [emailAvailable, setEmailAvailable] = React.useState(false);
   const [items, setItems] = React.useState<ReminderItem[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
@@ -152,6 +153,7 @@ export function RemindersDashboard({
       }
 
       const data = await res.json();
+      setEmailAvailable(data.emailAvailable === true);
       setItems(data.items || []);
       setTotal(data.pagination?.total || 0);
       setTotalPages(data.pagination?.totalPages || 1);
@@ -645,6 +647,7 @@ export function RemindersDashboard({
         onOpenChange={setCreateOpen}
         reminder={editingReminder}
         initialDueDate={initialDueDate}
+        emailAvailable={emailAvailable}
         vaultDocuments={summary.vaultDocuments}
         linkOptions={summary.linkOptions}
         onSaved={handleRefreshAll}

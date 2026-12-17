@@ -327,7 +327,7 @@ export function ReminderDetailDrawer({
                         </span>
                         <span
                           className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${
-                            del.status === 'DELIVERED'
+                            del.status === 'DELIVERED' || del.status === 'ACCEPTED'
                               ? 'bg-emerald-100 text-emerald-800'
                               : 'bg-red-100 text-red-800'
                           }`}

@@ -105,29 +105,6 @@ async function fetchSubscriptionData(organizationId: string) {
 
   console.log(`Found active subscription: ${subscription.id} (${subscription.planType}, ${subscription.status})`);
 
-  // **ENHANCEMENT**: Check if there are multiple subscriptions and clean them up
-  const allActiveSubscriptions = await db.subscription.findMany({
-    where: {
-      organizationId,
-      status: {
-        in: ['ACTIVE', 'TRIALING', 'PAST_DUE']
-      }
-    }
-  });
-
-  if (allActiveSubscriptions.length > 1) {
-    console.warn(`Multiple active subscriptions found (${allActiveSubscriptions.length}), cleaning up in background...`);
-
-    // Clean up duplicates in background using SubscriptionManager
-    SubscriptionManager.cleanupExistingSubscriptions(
-      organizationId,
-      undefined, // Don't need Stripe customer ID for database-only cleanup
-      subscription.stripeSubscriptionId // Keep the current one
-    ).catch(error => {
-      console.error('Background cleanup failed:', error);
-    });
-  }
-
   // Ensure organization plan type matches the active subscription
   const organization = await db.organization.findUnique({
     where: { id: organizationId },
@@ -193,8 +170,8 @@ export async function GET() {
     // Get user's organization from database
     console.log('[SUBSCRIPTION API] Fetching user from database...');
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
-      select: { organizationId: true }
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
+      select: { organizationId: true, role: true }
     });
 
     if (!dbUser) {
@@ -407,14 +384,17 @@ export async function POST(request: NextRequest) {
 
     // Get user's organization from database
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
-      select: { organizationId: true }
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
+      select: { organizationId: true, role: true }
     });
 
     if (!dbUser) {
       return createErrorResponse('User not found in database', 404, 'USER_NOT_FOUND');
     }
 
+    if (dbUser.role !== 'OWNER' && dbUser.role !== 'ADMIN') {
+      return createErrorResponse('Billing administrator access required.', 403, 'FORBIDDEN');
+    }
     const organizationId = dbUser.organizationId;
 
     if (!organizationId) {
@@ -464,18 +444,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Check if organization has Stripe customer and validate it exists in Stripe
+    // Never open a second subscription to replace an existing one.
+    if (existingActiveSubscriptions.length) {
+      return createErrorResponse('Use the plan change option for an existing subscription.', 409, 'SUBSCRIPTION_EXISTS');
+    }
     let customerId = organization.stripeCustomerId;
-    let stripeCustomer = null;
-
     if (customerId) {
-      // Verify customer exists in Stripe
-      try {
-        stripeCustomer = await stripe.customers.retrieve(customerId);
-        console.log('Existing Stripe customer found:', customerId);
-      } catch (error) {
-        console.warn('Stripe customer not found, will create new one:', error);
-        customerId = null;
+      const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: 'all', limit: 100 });
+      if (subscriptions.has_more || subscriptions.data.some(sub => !['canceled', 'incomplete_expired'].includes(sub.status))) {
+        return createErrorResponse('Sync your existing subscription before changing plans.', 409, 'SUBSCRIPTION_EXISTS');
       }
     }
 
@@ -492,7 +469,6 @@ export async function POST(request: NextRequest) {
       });
 
       customerId = customer.id;
-      stripeCustomer = customer;
 
       // Update organization with customer ID
       await db.organization.update({
@@ -503,54 +479,6 @@ export async function POST(request: NextRequest) {
       console.log('New Stripe customer created:', customerId);
     }
 
-    // **ENHANCEMENT**: Clean up any existing Stripe subscriptions before creating new one
-    if (customerId) {
-      console.log('🧹 Cleaning up existing Stripe subscriptions...');
-
-      const existingStripeSubscriptions = await stripe.subscriptions.list({
-        customer: customerId,
-        status: 'all',
-        limit: 100
-      });
-
-      const activeStripeSubscriptions = existingStripeSubscriptions.data.filter(sub =>
-        ['active', 'trialing', 'past_due'].includes(sub.status)
-      );
-
-      console.log(`Found ${activeStripeSubscriptions.length} active Stripe subscriptions to clean up`);
-
-      // Cancel all active Stripe subscriptions
-      for (const stripeSub of activeStripeSubscriptions) {
-        try {
-          console.log(`🗑️ Canceling existing Stripe subscription: ${stripeSub.id}`);
-          await stripe.subscriptions.cancel(stripeSub.id);
-          console.log(`✅ Canceled: ${stripeSub.id}`);
-        } catch (error) {
-          console.warn(`⚠️ Failed to cancel Stripe subscription ${stripeSub.id}:`, error);
-        }
-      }
-
-      // Cancel all active database subscriptions
-      for (const dbSub of existingActiveSubscriptions) {
-        try {
-          console.log(`🗑️ Canceling database subscription: ${dbSub.id}`);
-          await db.subscription.update({
-            where: { id: dbSub.id },
-            data: {
-              status: 'CANCELED',
-              cancelAtPeriodEnd: true,
-              canceledAt: new Date(),
-              updatedAt: new Date(),
-            }
-          });
-          console.log(`✅ Database subscription canceled: ${dbSub.id}`);
-        } catch (error) {
-          console.warn(`⚠️ Failed to cancel database subscription ${dbSub.id}:`, error);
-        }
-      }
-    }
-
-    // Get plan details
     const plans = await getSubscriptionPlans();
     const planDetails = plans[validatedData.planType as SubscriptionPlan];
     if (!planDetails) {
@@ -587,25 +515,7 @@ export async function POST(request: NextRequest) {
         planType: validatedData.planType,
         userId: user.id,
         action: 'new_subscription',
-        cleanedUpSubscriptions: existingActiveSubscriptions.length.toString(),
       },
-    });
-
-    console.log('✅ Checkout session created:', {
-      sessionId: checkoutSession.id,
-      cleanedUpSubscriptions: existingActiveSubscriptions.length
-    });
-
-    // **IMMEDIATE SYNC**: Trigger background sync after checkout session creation
-    // Note: No cache to clear since subscription caching is disabled for immediate updates
-
-    // This replaces webhook dependency with proactive syncing
-    SubscriptionSync.syncAfterStripeOperation(organizationId, {
-      delay: 3000, // Wait 3 seconds for Stripe to process
-      backgroundSync: true, // Don't block response
-      retries: 3
-    }).catch(error => {
-      console.warn('Background sync after checkout failed:', error);
     });
 
     // Log subscription creation initiation for audit trail
@@ -624,8 +534,7 @@ export async function POST(request: NextRequest) {
           endpoint: '/api/v1/billing/subscription',
           method: 'POST',
           organizationId,
-          checkoutUrl: checkoutSession.url,
-          cleanedExistingSubscriptions: existingActiveSubscriptions.length
+          action: 'checkout_initiated'
         }
       );
     } catch (auditError) {
@@ -635,9 +544,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       checkoutUrl: checkoutSession.url,
       sessionId: checkoutSession.id,
-      message: existingActiveSubscriptions.length > 0
-        ? `Cleaned up ${existingActiveSubscriptions.length} existing subscription(s) before creating new one.`
-        : 'Subscription creation initiated.'
+      message: 'Subscription creation initiated.'
     });
 
   } catch (error) {
@@ -739,14 +646,17 @@ export async function PATCH(request: NextRequest) {
 
     // Get user's organization from database
     const dbUser = await db.user.findUnique({
-      where: { clerkId: user.id },
-      select: { organizationId: true }
+      where: { clerkId: user.id, deletedAt: null, organization: { deletedAt: null } },
+      select: { organizationId: true, role: true }
     });
 
     if (!dbUser) {
       return createErrorResponse('User not found in database', 404, 'USER_NOT_FOUND');
     }
 
+    if (dbUser.role !== 'OWNER' && dbUser.role !== 'ADMIN') {
+      return createErrorResponse('Billing administrator access required.', 403, 'FORBIDDEN');
+    }
     const organizationId = dbUser.organizationId;
 
     if (!organizationId) {
@@ -765,27 +675,10 @@ export async function PATCH(request: NextRequest) {
 
     console.log(`Found subscription for update: ${subscription.id} (${subscription.planType}, ${subscription.status})`);
 
-    // Check for multiple subscriptions and clean up in background
-    const allActiveSubscriptions = await db.subscription.findMany({
-      where: {
-        organizationId,
-        status: {
-          in: ['ACTIVE', 'TRIALING', 'PAST_DUE']
-        }
-      }
-    });
-
-    if (allActiveSubscriptions.length > 1) {
-      console.warn(`Multiple active subscriptions found during PATCH (${allActiveSubscriptions.length}), cleaning up in background...`);
-
-      // Clean up duplicates in background
-      SubscriptionManager.cleanupExistingSubscriptions(
-        organizationId,
-        undefined,
-        subscription.stripeSubscriptionId // Keep the current one
-      ).catch(error => {
-        console.error('Background cleanup during PATCH failed:', error);
-      });
+    if (await db.subscription.count({
+      where: { organizationId, status: { in: ['ACTIVE', 'TRIALING', 'PAST_DUE'] } }
+    }) !== 1) {
+      return createErrorResponse('Review conflicting subscriptions before making changes.', 409, 'SUBSCRIPTION_CONFLICT');
     }
 
     console.log('Found subscription:', {
@@ -873,148 +766,31 @@ export async function PATCH(request: NextRequest) {
         return createErrorResponse('Stripe customer not found', 404, 'STRIPE_CUSTOMER_NOT_FOUND');
       }
 
-      // ENHANCED: Proactively cancel ALL existing active subscriptions before creating new one
-      // This prevents duplicate subscriptions and ensures clean transitions
-      // NEW: Usage data is preserved during this process
-      console.log('🧹 Cleaning up existing subscriptions before plan change with usage preservation...');
-
-      // Step 1: Cancel all database subscriptions for this organization
-      const allActiveSubscriptions = await db.subscription.findMany({
-        where: {
-          organizationId,
-          status: {
-            in: ['ACTIVE', 'TRIALING', 'PAST_DUE']
-          }
-        }
-      });
-
-      console.log(`Found ${allActiveSubscriptions.length} active database subscriptions to clean up`);
-
-      // Step 2: Also get ALL Stripe subscriptions for this customer to ensure complete cleanup
-      const allStripeSubscriptions = await stripe.subscriptions.list({
-        customer: organization.stripeCustomerId,
-        status: 'all'
-      });
-
-      const activeStripeSubscriptions = allStripeSubscriptions.data.filter(sub =>
-        ['active', 'trialing', 'past_due'].includes(sub.status)
-      );
-
-      console.log(`Found ${activeStripeSubscriptions.length} active Stripe subscriptions to clean up`);
-
-      // Step 3: Cancel ALL active Stripe subscriptions
-      for (const stripeSub of activeStripeSubscriptions) {
-        try {
-          console.log(`🗑️ Canceling Stripe subscription: ${stripeSub.id} (${stripeSub.status})`);
-          await stripe.subscriptions.cancel(stripeSub.id);
-          console.log(`✅ Successfully canceled in Stripe: ${stripeSub.id}`);
-        } catch (cancelError: any) {
-          console.warn(`⚠️ Failed to cancel Stripe subscription ${stripeSub.id}:`, cancelError.message);
-        }
+      // Let Stripe confirm a change to the existing item. Abandoning the portal changes nothing.
+      const current = await stripe.subscriptions.retrieve(subscription.stripeSubscriptionId);
+      const customer = typeof current.customer === 'string' ? current.customer : current.customer.id;
+      if (customer !== organization.stripeCustomerId || current.items.data.length !== 1 ||
+          !['active', 'trialing', 'past_due'].includes(current.status)) {
+        return createErrorResponse('Refresh your billing details before changing plans.', 409, 'SUBSCRIPTION_CONFLICT');
       }
-
-      // Step 4: Cancel all database subscriptions with usage preservation
-      for (const existingSub of allActiveSubscriptions) {
-        try {
-          console.log(`🗑️ Canceling database subscription: ${existingSub.id} (${existingSub.planType})`);
-
-          // Update in database
-          await db.subscription.update({
-            where: { id: existingSub.id },
-            data: {
-              status: 'CANCELED',
-              cancelAtPeriodEnd: true,
-              canceledAt: new Date(),
-              updatedAt: new Date(),
-            }
-          });
-
-          console.log(`✅ Successfully canceled in database: ${existingSub.id}`);
-        } catch (cancelError: any) {
-          console.warn(`⚠️ Failed to cancel database subscription ${existingSub.id}:`, cancelError.message);
-        }
-      }
-
-      console.log('✅ Cleanup completed. Creating new subscription checkout...');
-
-      // Always use checkout session for plan changes to show Stripe's hosted page
-      try {
-        const checkoutSession = await stripe.checkout.sessions.create({
-          customer: organization.stripeCustomerId,
-              line_items: [
-            {
-              price: newPlanDetails.priceId,
-              quantity: 1,
-            },
-          ],
-          mode: 'subscription',
-          success_url: `${request.headers.get('origin')}/billing?success=true&plan_changed=true`,
-          cancel_url: `${request.headers.get('origin')}/billing?canceled=true`,
-          metadata: {
-            organizationId,
-            planType: validatedData.planType,
-            action: 'plan_change',
-            oldPlanType: subscription.planType,
-            cleanedUpSubscriptions: allActiveSubscriptions.length.toString(),
+      const item = current.items.data[0];
+      const returnUrl = new URL('/billing', request.nextUrl.origin).href;
+      const session = await stripe.billingPortal.sessions.create({
+        customer, return_url: returnUrl,
+        flow_data: {
+          type: 'subscription_update_confirm',
+          subscription_update_confirm: {
+            subscription: current.id,
+            items: [{ id: item.id, price: newPlanDetails.priceId, quantity: item.quantity ?? 1 }]
           },
-        });
-
-        console.log('✅ Checkout session created for plan change:', {
-          sessionId: checkoutSession.id,
-          newPlan: validatedData.planType,
-          oldPlan: subscription.planType,
-          cleanedUpSubscriptions: allActiveSubscriptions.length
-        });
-
-        // **IMMEDIATE SYNC**: Trigger sync after plan change
-        SubscriptionSync.syncAfterStripeOperation(organizationId, {
-          delay: 4000, // Wait 4 seconds for plan change to process
-          backgroundSync: true,
-          retries: 3
-        }).catch(error => {
-          console.warn('Background sync after plan change failed:', error);
-        });
-
-        // Log plan change initiation for audit trail
-        try {
-          await crudAuditLogger.logBillingOperation(
-            'UPDATE',
-            subscription.id,
-            `${subscription.planType} → ${validatedData.planType}`,
-            subscription,
-            {
-              checkoutSessionId: checkoutSession.id,
-              planType: validatedData.planType,
-              status: 'plan_change_initiated',
-              oldPlanType: subscription.planType
-            },
-            {
-              endpoint: '/api/v1/billing/subscription',
-              method: 'PATCH',
-              organizationId,
-              action: 'plan_change',
-              checkoutUrl: checkoutSession.url,
-              cleanedUpSubscriptions: allActiveSubscriptions.length
-            }
-          );
-        } catch (auditError) {
-          console.error('Failed to create plan change audit log:', auditError);
+          after_completion: { type: 'redirect', redirect: { return_url: returnUrl + '?success=true&plan_changed=true' } }
         }
-
-        return NextResponse.json({
-          checkoutUrl: checkoutSession.url,
-          sessionId: checkoutSession.id,
-          message: `Plan change initiated. Cleaned up ${allActiveSubscriptions.length} existing subscription(s).`
-        });
-      } catch (stripeError: any) {
-        console.error('Stripe checkout session error:', stripeError);
-        return createErrorResponse(
-          `Failed to create checkout session: ${stripeError.message}`,
-          500,
-          'STRIPE_CHECKOUT_ERROR',
-          { stripeCode: stripeError.code, stripeType: stripeError.type }
-        );
-      }
+      });
+      await crudAuditLogger.logBillingOperation('UPDATE', subscription.id, 'Plan change requested',
+        { planType: subscription.planType }, { planType: validatedData.planType, status: 'awaiting_confirmation' },
+        { endpoint: '/api/v1/billing/subscription', method: 'PATCH', organizationId, action: 'plan_change' }
+      ).catch(() => console.warn('Could not record plan change request'));
+      return NextResponse.json({ checkoutUrl: session.url, sessionId: session.id, message: 'Confirm the change in Stripe.' });
     }
 
     if (Object.keys(updateData).length > 0) {

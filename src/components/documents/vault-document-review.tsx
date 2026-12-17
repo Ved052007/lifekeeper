@@ -163,6 +163,7 @@ function VaultIntelligenceReview({
 
   // Operation states
   const [isAnalyzing, setIsAnalyzing] = useState(false)
+  const [editingApproved, setEditingApproved] = useState(false)
   const [isApproving, setIsApproving] = useState(false)
   const [isRejecting, setIsRejecting] = useState(false)
   const [rejectModalOpen, setRejectModalOpen] = useState(false)
@@ -266,7 +267,7 @@ function VaultIntelligenceReview({
 
   const reviewStatus = intelligence?.reviewStatus || doc?.workflowStatus || 'PENDING'
   const approved = reviewStatus === 'APPROVED'
-  const locked = approved || isApproving || isRejecting || isAnalyzing || capturePending
+  const locked = (approved && !editingApproved) || isApproving || isRejecting || isAnalyzing || capturePending
   const automaticAsset = classification === 'INSURANCE' || classification === 'WARRANTY'
   const optionalAsset = !automaticAsset && Number(amount) > 500
   const dates = [
@@ -288,6 +289,7 @@ function VaultIntelligenceReview({
 
       const payload = {
         sourceGeneration: doc?.content?.capture?.generation,
+        previousReview: editingApproved ? intelligence?.reviewedAt ?? null : undefined,
         classification,
         issuer: issuer.trim() || null,
         vendor: vendor.trim() || null,
@@ -302,8 +304,8 @@ function VaultIntelligenceReview({
         policyNumber: policyNumber.trim() || null,
         relevantTerms,
         summary: summary.trim(),
-        createReminder: true,
-        createAsset: automaticAsset || (optionalAsset && includePurchase),
+        createReminder: !approved,
+        createAsset: !approved && (automaticAsset || (optionalAsset && includePurchase)),
       }
 
       const res = await fetch(`/api/v1/documents/${documentId}/intelligence/approve`, {
@@ -318,11 +320,13 @@ function VaultIntelligenceReview({
       }
 
       applyIntelligenceFields(data.intelligence)
+      setEditingApproved(false)
       const created = [data.createdReminder && 'a reminder', data.createdAsset && 'an asset'].filter(Boolean)
       setDoc((prev: any) => ({ ...prev, workflowStatus: 'APPROVED' }))
       setStatusMessage({
         type: 'success',
-        text: created.length ? `Approved. Created ${created.join(' and ')}.` : 'Document approved.',
+        text: approved ? 'Document details saved. Existing records and reminders are unchanged.'
+          : created.length ? `Approved. Created ${created.join(' and ')}.` : 'Document approved.',
       })
       if (onDocumentUpdated) onDocumentUpdated(data)
     } catch (err: any) {
@@ -418,7 +422,7 @@ function VaultIntelligenceReview({
               )}
             </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              {approved ? 'Approved details are read-only. Open a linked record to edit it.' : (
+              {approved ? 'Editing document details leaves linked records and reminders unchanged.' : (
                 <>
                   {target && alertDate
                     ? `Approval creates one reminder for ${target.label.toLowerCase()} (${target.value}), with an alert set for ${alertDate} (7 days earlier).`
@@ -436,13 +440,30 @@ function VaultIntelligenceReview({
             variant="outline"
             size="sm"
             onClick={handleAnalyze}
-            disabled={locked}
+            disabled={approved || locked}
             className="text-xs border-warm-border hover:bg-warm-light/50"
           >
             <RefreshCw className={`size-3.5 mr-1.5 ${isAnalyzing ? 'animate-spin' : ''}`} />
             {capturePending ? 'Extraction pending' : isAnalyzing ? 'Analyzing...' : captureStatus === 'FAILED' ? 'Retry extraction' : 'Re-Analyze with AI'}
           </Button>
 
+          {approved && !editingApproved && (
+            <Button type="button" size="sm" variant="outline" onClick={() => setEditingApproved(true)}>
+              Edit document details
+            </Button>
+          )}
+          {approved && editingApproved && (
+            <>
+              <Button type="button" size="sm" variant="outline" disabled={isApproving} onClick={() => {
+                if (intelligence) applyIntelligenceFields(intelligence)
+                setEditingApproved(false)
+                setNewTermInput('')
+              }}>Cancel edits</Button>
+              <Button type="button" size="sm" onClick={handleApprove} disabled={locked || captureStatus === 'FAILED'}>
+                Save document details
+              </Button>
+            </>
+          )}
           {reviewStatus !== 'APPROVED' && (
             <>
               <Button
@@ -874,7 +895,7 @@ function VaultIntelligenceReview({
                         setNewTermInput('')
                       }
                     }}
-                    placeholder={approved ? 'Read-only' : '+ Add term (press Enter)'}
+                    placeholder={locked ? 'Read-only' : '+ Add term (press Enter)'}
                     className="h-7 text-xs w-48 bg-warm-light/30"
                   />
                 </div>

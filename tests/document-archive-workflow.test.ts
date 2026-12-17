@@ -78,11 +78,11 @@ test.each(['QUEUED', 'PROCESSING', 'VECTORIZING'])('cannot strand %s work in tra
 });
 
 test('archived and deleted records are filtered before sharing, public reads and global search', async () => {
-  const active = expect.objectContaining({ deletedAt: null, workflowStatus: { not: 'ARCHIVED' } });
+  const active = expect.objectContaining({ deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] }, organization: { deletedAt: null } });
   expect((await createShare(new NextRequest(url, { method: 'POST' }), context)).status).toBe(404);
   expect(prisma.document.findFirst).toHaveBeenLastCalledWith({ where: active });
   expect((await openShare(new NextRequest(url, { method: 'POST' }), { params: Promise.resolve({ token }) })).status).toBe(404);
   expect(prisma.document.findFirst).toHaveBeenLastCalledWith({ where: active });
   expect((await search(new NextRequest('http://localhost/api/v1/search/global?q=policy'))).status).toBe(200);
-  expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: active }));
+  expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ deletedAt: null, workflowStatus: { not: 'ARCHIVED' } }) }));
 });

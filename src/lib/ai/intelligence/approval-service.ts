@@ -123,7 +123,16 @@ export async function approveDocumentIntelligence(
         (processing.currentStatus !== 'COMPLETED' || !input.sourceGeneration || input.sourceGeneration !== sourceGeneration)) {
       throw new ProcessingConflictError('Refresh the document and approve the latest extracted details');
     }
-    if (existingIntel.reviewStatus === 'APPROVED') {
+    if (document.workflowStatus === 'ARCHIVED' || document.workflowStatus === 'REJECTED') {
+      throw new ProcessingConflictError('Restore the document before editing approved details');
+    }
+    const alreadyApproved = existingIntel.reviewStatus === 'APPROVED';
+    // A correction must target the revision that the user chose to edit.
+    if (input.previousReview !== undefined &&
+        (!alreadyApproved || input.previousReview !== (existingIntel.reviewedAt ?? null))) {
+      throw new ProcessingConflictError('The approved details changed. Refresh before editing.');
+    }
+    if (alreadyApproved && input.previousReview === undefined) {
       // A retry can acknowledge the saved approval, but must never claim to apply edits.
       const changed = Object.entries(input).some(([key, value]) => {
         if (['sourceGeneration', 'createReminder', 'createAsset'].includes(key)) return false;
@@ -148,19 +157,19 @@ export async function approveDocumentIntelligence(
     const invoiceNumber = input.invoiceNumber !== undefined ? input.invoiceNumber : existingIntel.invoiceNumber?.value ?? null;
     const policyNumber = input.policyNumber !== undefined ? input.policyNumber : existingIntel.policyNumber?.value ?? null;
     const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
-    const summary = input.summary || existingIntel.summary || '';
+    const summary = input.summary ?? existingIntel.summary ?? '';
 
     const now = new Date().toISOString();
 
     // 1. Provision LifeReminder if due date or renewal date exists
     let createdReminder = null;
-    if (input.createReminder !== false) {
+    if (!alreadyApproved && input.createReminder !== false) {
       const targetDate = dueDate || renewalDate || expirationDate;
       if (targetDate) {
         const parsedDate = new Date(targetDate);
         if (!Number.isFinite(parsedDate.getTime())) {
           throw new ProcessingConflictError('Choose a valid reminder date before approving');
-      }
+        }
         const isDue = Boolean(dueDate);
         const reminderTitle = isDue
           ? `Pay ${issuer || vendor || 'Bill'}${amount != null ? `: ${formatRecordCurrency(amount, currency)}` : ''}`
@@ -196,7 +205,7 @@ export async function approveDocumentIntelligence(
 
     // 2. Provision LifeAsset if insurance, warranty, or valuable asset
     let createdAsset = null;
-    if (input.createAsset !== false) {
+    if (!alreadyApproved && input.createAsset !== false) {
       if (classification === 'INSURANCE' || classification === 'WARRANTY' || (amount && amount > 500)) {
         const assetName =
           classification === 'INSURANCE'
@@ -333,14 +342,14 @@ export async function approveDocumentIntelligence(
           ...existingAnalysis,
           intelligence: updatedIntelligence,
           intelligenceReview: {
-          sourceGeneration,
+            sourceGeneration,
             reviewedAt: now,
             reviewedBy: userId,
           overriddenFields: [
             ...Object.entries(updatedIntelligence).filter(([field, value]) =>
               Object.hasOwn(input, field) && value && typeof value === 'object' &&
               'isEdited' in value && value.isEdited).map(([field]) => field),
-            ...(input.summary && input.summary !== existingIntel.summary ? ['summary'] : []),
+            ...(input.summary !== undefined && input.summary !== existingIntel.summary ? ['summary'] : []),
           ],
           },
         } as Prisma.InputJsonValue,
@@ -353,7 +362,7 @@ export async function approveDocumentIntelligence(
 
     return {
       success: true,
-      alreadyApproved: false,
+      alreadyApproved,
       document: updatedDoc,
       intelligence: updatedIntelligence,
       createdReminder,

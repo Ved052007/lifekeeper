@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
     }
 
     const user = await db.user.findUnique({
-      where: { clerkId: userId, deletedAt: null },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: {
         id: true,
         email: true,
@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
       warranties,
       assets,
       reminders,
-      conversations,
+      conversations, folders, comparisons, graphNodes, graphEdges, readinessPlans, evidencePacks, profiles, savedSearches,
     ] = await Promise.all([
       db.document.findMany({
         where: { organizationId: orgId, deletedAt: null },
@@ -60,6 +60,14 @@ export async function GET(request: NextRequest) {
           size: true,
           mimeType: true,
           documentType: true,
+          folderId: true,
+          workflowStatus: true,
+          uploadDate: true,
+          lastModified: true,
+          extractedText: true,
+          analysis: true,
+          entities: true,
+          assetId: true,
           summary: true,
           description: true,
           tags: true,
@@ -92,12 +100,26 @@ export async function GET(request: NextRequest) {
           updatedAt: true,
         },
       }),
+      db.folder.findMany({ where: { organizationId: orgId, deletedAt: null }, select: { id: true, name: true, parentId: true } }),
+      db.documentComparison.findMany({ where: { organizationId: orgId, first: { deletedAt: null }, second: { deletedAt: null } } }),
+      db.lifeGraphNode.findMany({ where: { organizationId: orgId } }),
+      db.lifeGraphEdge.findMany({ where: { organizationId: orgId } }),
+      db.lifeReadinessPlan.findMany({ where: { organizationId: orgId } }),
+      db.lifeEvidencePack.findMany({
+        where: { organizationId: orgId },
+        include: { documents: {
+          where: { document: { deletedAt: null } },
+          select: { documentId: true, purpose: true, mode: true, ranges: true }
+        } }
+      }),
+      db.lifeProfile.findMany({ where: { organizationId: orgId, userId: user.id } }),
+      db.savedSearch.findMany({ where: { organizationId: orgId, userId: user.id, deletedAt: null } }),
     ]);
 
     const exportData = {
       exportMetadata: {
         exportedAt: new Date().toISOString(),
-        version: '1.0.0',
+        version: '1.1.0',
         system: 'Lifekeeper Personal Vault',
         user: {
           id: user.id,
@@ -113,6 +135,10 @@ export async function GET(request: NextRequest) {
         assetsCount: assets.length,
         remindersCount: reminders.length,
         conversationsCount: conversations.length,
+        foldersCount: folders.length, comparisonsCount: comparisons.length,
+        graphNodesCount: graphNodes.length, graphEdgesCount: graphEdges.length,
+        readinessPlansCount: readinessPlans.length, evidencePacksCount: evidencePacks.length,
+        profilesCount: profiles.length, savedSearchesCount: savedSearches.length,
       },
       data: {
         documents,
@@ -121,7 +147,7 @@ export async function GET(request: NextRequest) {
         warranties,
         assets,
         reminders,
-        conversations,
+        conversations, folders, comparisons, graphNodes, graphEdges, readinessPlans, evidencePacks, profiles, savedSearches,
       },
     };
 

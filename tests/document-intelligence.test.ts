@@ -462,3 +462,19 @@ TOTAL AMOUNT DUE: $485.50 USD
     });
   });
 });
+
+test('a second approval saves corrections and preserves the existing links without duplication', async () => {
+  jest.clearAllMocks();
+  const intelligence = { reviewStatus: 'APPROVED', issuer: { value: 'Old' }, linkedReminderId: 'rem',
+    linkedAssetId: 'asset', summary: 'Clear me', dueDate: { value: '2030-03-01' } };
+  (prisma.document.findFirst as jest.Mock).mockResolvedValue({ id: 'doc', assetId: 'asset', analysis: { intelligence } });
+  (prisma.document.update as jest.Mock).mockImplementation(({ data }) => Promise.resolve(data));
+  const result = await approveDocumentIntelligence('doc', 'org', 'user', {
+    previousReview: null, issuer: 'Corrected', summary: '', classification: 'INSURANCE', createReminder: true, createAsset: true,
+  });
+  expect(result.document.analysis.intelligence).toMatchObject({
+    issuer: { value: 'Corrected' }, summary: '', linkedReminderId: 'rem', linkedAssetId: 'asset',
+  });
+  expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
+  expect(prisma.lifeAsset.create).not.toHaveBeenCalled();
+});

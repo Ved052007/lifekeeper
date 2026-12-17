@@ -46,7 +46,7 @@ export async function POST(
 
     return NextResponse.json({
       success: true,
-      message: result.alreadyApproved ? 'Document was already approved' : 'Document approved',
+      message: result.alreadyApproved ? 'Approved details saved' : 'Document approved',
       alreadyApproved: result.alreadyApproved,
       documentId: result.document.id,
       intelligence: result.intelligence,

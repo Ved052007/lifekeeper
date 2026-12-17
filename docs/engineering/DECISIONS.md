@@ -57,3 +57,15 @@
 | 15 | Include the verified pending corrections required by the failing checkpoint tests. | The isolated test baseline identified specific processing, security, billing, notification, cache and response regressions. The checkpoint includes those corrections and preserves the other pending work. |
 | 16 | Derive tenant scope from the active local account and reserve global operations for the platform allowlist. | Audit visibility, provider search and operational mutations have different ownership boundaries. Independent route and runtime checks exercise both. |
 | 16 | Record hosted verification and the local build as separate release gates. | A synthetic standalone run verifies application startup and local boundaries. Real service connectivity, tenancy and data retention require staging evidence. |
+
+## December 18, 2026 release fixes
+
+- Queue account deletion as SCHEDULED. Leave data, sign-in and subscriptions active until the deadline. Owners can cancel deletion in Profile and separately stop renewals in Billing. The purge worker claims due requests conditionally before external cleanup.
+- Revoke document tokens when archiving or restoring. Require active evidence and an active organization for public access and management. Approved field edits preserve existing linked records and do not create or modify reminders or assets.
+- Use Stripe's subscription_update_confirm portal flow on the existing subscription item. Grant billing changes to owners and admins. Resolve the current price ahead of old metadata.
+- Send reminder emails through Resend with a stable idempotency key. Record acceptance only after a receipt and retry failed channels separately. The assistant asks for a date when it cannot establish one.
+- Export structured document data and related records as JSON. Omit original file bytes, storage paths and document sharing settings. Keep personal searches, profiles and conversations scoped to the requester.
+
+## E drive integration
+
+Retain E's transaction timeout change, state-preserving archive restore, validated reminder links, calendar fixes, pagination and transactional notifications. Use explicit, version-checked edits for approved details. Preserve read-only display and idempotent approval retries. Keep email off for new reminders created in the form unless selected, expose the choice when a sender is configured, and submit outside the notification transaction. Retry failed email separately using the same provider key. Public sharing excludes archived, rejected and deleted records.

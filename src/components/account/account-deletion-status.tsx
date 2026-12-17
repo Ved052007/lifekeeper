@@ -168,8 +168,8 @@ export function AccountDeletionStatus() {
     }
   };
 
-  const isActive = deletion.status === 'REQUESTED' || deletion.status === 'SOFT_DELETED';
-  const canCancel = isActive && deletion.status !== 'HARD_DELETED';
+  const isActive = deletion.status === 'SCHEDULED';
+  const canCancel = isActive && (deletion.daysUntilHardDelete ?? 0) > 0;
 
   return (
     <Card className="border-red-200 bg-red-50">
@@ -302,8 +302,7 @@ export function AccountDeletionStatus() {
         </div>
 
         <div className="text-xs text-gray-500 pt-2 border-t">
-          <strong>What was deleted:</strong> Personal information has been anonymized, subscriptions cancelled, 
-          and access revoked. Billing records are retained for compliance.
+          Scheduled deletion keeps your account and billing active until the deadline. Billing records are retained after deletion.
         </div>
       </CardContent>
     </Card>

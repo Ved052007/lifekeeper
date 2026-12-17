@@ -3,7 +3,7 @@ import { processDueReminders } from '@/lib/reminders/scheduler';
 
 /**
  * Inngest Background Function: Process Scheduled Reminders
- * Evaluates reminders and persists in-app alerts. Failed deliveries can retry safely.
+ * Evaluates reminders, persists in-app alerts and submits opted-in email. Failed deliveries can retry safely.
  */
 export const processScheduledReminders = inngest.createFunction(
   {

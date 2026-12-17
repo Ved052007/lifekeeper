@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { reminderEmailConfigured } from '@/lib/reminders/email';
 import { InvalidRecordLinkError } from '@/lib/records/service';
 import { requireRecordUser } from '@/lib/records/api-auth';
 import { CreateReminderInputSchema, ListRemindersQuerySchema } from '@/lib/reminders/types';
@@ -24,7 +25,7 @@ export async function GET(request: NextRequest) {
     }
 
     const result = await listReminders(user.organizationId, parsed.data);
-    return NextResponse.json({ success: true, ...result });
+    return NextResponse.json({ success: true, ...result, emailAvailable: reminderEmailConfigured() });
   } catch (error) {
     console.error('GET /api/v1/reminders error:', error);
     return NextResponse.json(

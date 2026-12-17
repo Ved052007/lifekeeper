@@ -640,7 +640,7 @@ export async function PATCH(
       )
     }
 
-    if (section === 'sharing' && existingDocument.workflowStatus === 'ARCHIVED') {
+    if (section === 'sharing' && ['ARCHIVED', 'REJECTED'].includes(existingDocument.workflowStatus)) {
       return NextResponse.json({ error: 'Restore the document before sharing it.' }, { status: 409 });
     }
 
@@ -681,6 +681,9 @@ export async function PATCH(
       ...(updates.documentType !== undefined && { documentType: updates.documentType as any }),
       ...(updates.description !== undefined && { description: updates.description }),
       ...(updates.workflowStatus !== undefined && { workflowStatus: updates.workflowStatus as any }),
+      ...((updates.workflowStatus === 'REJECTED' || existingDocument.workflowStatus === 'REJECTED') && {
+        sharing: jsonInput({ ...jsonObject(existingDocument.sharing), share: null }),
+      }),
       ...(archiving && archiveFields(existingDocument)),
       ...(updates.restore && restoreFields(existingDocument)),
       ...(updates.folderId !== undefined && { folder: updates.folderId === null ? { disconnect: true } : { connect: { id: updates.folderId } } }),
@@ -979,7 +982,8 @@ async function updateSharingSection(documentId: string, body: any, action: strin
     select: { sharing: true, updatedAt: true }
   })
 
-  const currentSharing = (existingDocument?.sharing as any) || {
+  if (!existingDocument) throw new Error('Document not found');
+  const currentSharing = (existingDocument.sharing as any) || {
     permissions: [],
     share: null,
     shareViews: [],
@@ -1020,7 +1024,7 @@ async function updateSharingSection(documentId: string, body: any, action: strin
   }
 
   await prisma.document.update({
-    where: { id: documentId, updatedAt: existingDocument?.updatedAt, deletedAt: null, workflowStatus: { not: 'ARCHIVED' } },
+    where: { id: documentId, updatedAt: existingDocument.updatedAt, deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } },
     data: {
       sharing: currentSharing,
       updatedAt: new Date()

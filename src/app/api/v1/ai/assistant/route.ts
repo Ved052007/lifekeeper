@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
 
     const user = await db.user.findUnique({
       where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
-      select: { id: true, organizationId: true, role: true, deletedAt: true, organization: { select: { deletedAt: true, planType: true } } },
+      select: { id: true, organizationId: true, role: true, timezone: true, deletedAt: true, organization: { select: { deletedAt: true, planType: true } } },
     });
 
     if (!user || user.deletedAt || user.organization.deletedAt) {
@@ -109,6 +109,7 @@ export async function POST(request: NextRequest) {
 
     const orchestratorResult = await LifeAssistantOrchestrator.process({
       messages,
+      timeZone: user.timezone,
       context,
       model: model || undefined,
       temperature: temperature ?? undefined,

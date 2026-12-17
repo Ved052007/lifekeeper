@@ -91,6 +91,7 @@ export type ExtractedIntelligence = z.infer<typeof ExtractedIntelligenceSchema>;
  * Input payload sent when user approves and edits document intelligence
  */
 export const ApproveIntelligenceSchema = z.object({
+  previousReview: z.string().datetime().nullable().optional(),
   sourceGeneration: z.string().min(1).max(200).optional(),
   classification: DocumentClassificationEnum.optional(),
   issuer: z.string().nullable().optional(),

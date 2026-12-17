@@ -23,6 +23,7 @@ interface CreateEditReminderDialogProps {
   onOpenChange: (open: boolean) => void;
   reminder: ReminderItem | null;
   initialDueDate?: string;
+  emailAvailable?: boolean;
   vaultDocuments?: LinkedDocumentSummary[];
   linkOptions?: RecordsSummaryData['linkOptions'];
   onSaved: () => void;
@@ -40,6 +41,7 @@ function getInitialRelated(reminder: ReminderItem | null): { type: 'NONE' | 'SUB
 function CreateEditReminderForm({
   reminder,
   initialDueDate,
+  emailAvailable = false,
   vaultDocuments = [],
   linkOptions = { subscriptions: [], bills: [], warranties: [], assets: [] },
   onSaved,
@@ -47,6 +49,7 @@ function CreateEditReminderForm({
 }: {
   reminder: ReminderItem | null;
   initialDueDate?: string;
+  emailAvailable?: boolean;
   vaultDocuments?: LinkedDocumentSummary[];
   linkOptions?: RecordsSummaryData['linkOptions'];
   onSaved: () => void;
@@ -69,6 +72,7 @@ function CreateEditReminderForm({
   const [priority, setPriority] = React.useState<'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'>(reminder?.priority || 'MEDIUM');
   const [isRecurring, setIsRecurring] = React.useState(Boolean(reminder?.isRecurring));
   const [recurrenceRule, setRecurrenceRule] = React.useState<RecurrenceRule>((reminder?.recurrenceRule as RecurrenceRule) || 'MONTHLY');
+  const [emailNotify, setEmailNotify] = React.useState(reminder?.channels?.email === true);
   const [inAppNotify, setInAppNotify] = React.useState(reminder?.channels?.inApp !== false);
 
   // Linking options
@@ -111,6 +115,7 @@ function CreateEditReminderForm({
         channels: {
           inApp: inAppNotify,
           ...(!isEditing && { email: false, push: false }),
+          ...(emailAvailable && { email: emailNotify }),
         },
         documentId: selectedDocId || (reminder?.documentId ? null : undefined),
         subscriptionId: recordId('SUBSCRIPTION'),
@@ -295,7 +300,12 @@ function CreateEditReminderForm({
             />
             <span>In-App Alerts</span>
           </label>
-          <span className="text-muted-foreground">Email and push notifications are unavailable.</span>
+          {emailAvailable ? (
+            <label className="flex items-center gap-1.5 cursor-pointer">
+              <input type="checkbox" checked={emailNotify} onChange={e => setEmailNotify(e.target.checked)} />
+              <span>Email alerts</span>
+            </label>
+          ) : <span className="text-muted-foreground">Email is unavailable on this server.</span>}
         </div>
       </div>
 
@@ -422,6 +432,7 @@ export function CreateEditReminderDialog({
   onOpenChange,
   reminder,
   initialDueDate,
+  emailAvailable = false,
   vaultDocuments = [],
   linkOptions = { subscriptions: [], bills: [], warranties: [], assets: [] },
   onSaved,
@@ -453,6 +464,7 @@ export function CreateEditReminderDialog({
             key={reminder ? reminder.id : 'new'}
             reminder={reminder}
             initialDueDate={initialDueDate}
+            emailAvailable={emailAvailable}
             vaultDocuments={vaultDocuments}
             linkOptions={linkOptions}
             onSaved={onSaved}

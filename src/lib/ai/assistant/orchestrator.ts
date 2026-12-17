@@ -25,10 +25,12 @@ import {
   type DiscoveredReminderCandidate,
   type VaultCatalogResult,
 } from './tools';
+import { reminderDate } from './reminder-date';
 import { prepareAssistantWrite } from './write-intents';
 import { canWriteRecords } from '@/lib/security/access-policy';
 
 export interface AssistantOrchestratorInput {
+  timeZone?: string | null;
   messages: Array<{ role: 'user' | 'assistant' | 'system'; content: string }>;
   context: AssistantSecurityContext;
   model?: string;
@@ -390,7 +392,23 @@ URL: ${d.url}`
         folderScope.isScoped ||
         /\b(vault|documents?|files?|bills?|dues|uploaded|scanned|random)\b/i.test(qLower);
 
-      if (discoveredCandidates.length === 1) {
+      const requestedDate = reminderDate(lastUserMessage, input.timeZone);
+      // An explicit personal request must not pick an unrelated date from the vault.
+      const personal = !targetsDocuments || Boolean(requestedDate) || /\bremind me (?:to|on|in)\b/i.test(lastUserMessage);
+      if (personal) {
+        if (!requestedDate) return {
+          reply: 'What date should I use? Please repeat the reminder with a date in YYYY-MM-DD format. For a precise time, include a timestamp with the UTC offset.',
+          citations: [], linkedRecords: [], toolActivities, modelUsed: 'reminder-date-clarification',
+        };
+        const title = lastUserMessage.replace(/^.*?(?:remind me to|set (?:a )?reminder for|create (?:a )?reminder:?)\s+/i, '').trim();
+        pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
+          title: title.slice(0, 200) || 'Personal reminder', dueDate: requestedDate, category: 'PERSONAL', priority: 'MEDIUM',
+        });
+        toolActivities.push({
+          id: pendingConfirmation.id, toolName: 'create_reminder', label: 'Awaiting user confirmation',
+          status: 'requires_confirmation', summary: pendingConfirmation.title, timestamp: pendingConfirmation.createdAt,
+        });
+      } else if (discoveredCandidates.length === 1) {
         const only = discoveredCandidates[0];
         pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
           title: only.title,
@@ -422,23 +440,6 @@ URL: ${d.url}`
         toolActivities.push({
           id: pendingConfirmation.id,
           toolName: 'create_reminders_batch',
-          label: 'Awaiting user confirmation',
-          status: 'requires_confirmation',
-          summary: pendingConfirmation.title,
-          timestamp: pendingConfirmation.createdAt,
-        });
-      } else if (!targetsDocuments) {
-        const titleMatch = lastUserMessage.match(/(?:remind me to|set reminder for|create reminder:?)\s+([^.,;]+)/i);
-        const title = titleMatch?.[1].trim() || 'Personal Reminder';
-        const now = new Date();
-        const defaultDue = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
-
-        pendingConfirmation = await prepareAssistantWrite(context, 'create_reminder', {
-          title: title.slice(0, 200), dueDate: defaultDue, category: 'PERSONAL', priority: 'MEDIUM',
-        });
-        toolActivities.push({
-          id: pendingConfirmation.id,
-          toolName: 'create_reminder',
           label: 'Awaiting user confirmation',
           status: 'requires_confirmation',
           summary: pendingConfirmation.title,
@@ -553,7 +554,7 @@ Respond to the user with a helpful, elegant, and directly grounded answer. Use m
           : 0;
         reply += `\n\n> 📋 **Approval Required**: I prepared **${count} reminders** extracted from your documents. Review them below and click **Confirm & Execute** to save them all.`;
       } else {
-        reply += `\n\n> 📋 **Approval Required**: I have prepared the reminder **"${pendingConfirmation.payload.title}"** for you. Please confirm below to schedule it in your timeline.`;
+        reply += `\n\n> 📋 **Approval Required**: I have prepared the reminder **"${pendingConfirmation.payload.title}"** for ${pendingConfirmation.payload.dueDate}. Please confirm below to schedule it in your timeline.`;
       }
     }
 
