@@ -13,6 +13,10 @@
 
 ---
 
+**Release status** — The [integration checks](docs/engineering/VERIFICATION.md#e-drive-integration) passed locally. Hosted staging checks and [audit findings](docs/engineering/ISSUES.md#december-18-2026-release-fixes) remain open.
+
+[Run locally](#run-locally) · [Reminders and billing](#reminders-and-billing) · [Before deploying](#before-deploying)
+
 ## What is Lifekeeper?
 
 Important personal paperwork—insurance policies, medical lab reports, tax returns, warranties, property deeds, receipts, and recurring bills—usually ends up scattered across email attachments, download folders, and cloud drives.
@@ -40,6 +44,8 @@ Important personal paperwork—insurance policies, medical lab reports, tax retu
 - Click any document's **title** to open its full inspector (`/documents/[id]`), where you can view detected issuer/vendor, amounts, due/renewal/expiration dates, source citations, tags, and linked records.
 - Click **Approve & Create Records** (or **Convert Approved Data**) to turn extracted information into linked Assets, Bills, Warranties, Subscriptions, or Reminders.
 
+After approval, select **Edit document details**, correct the fields and choose **Save document details**. If the document changed elsewhere, reload before retrying. Update linked records and reminders separately.
+
 ### 3. Manage Records, Subscriptions & Reminders
 - **Records (`/records`):** Track your **Assets**, **Bills**, **Warranties**, **Subscriptions**, and **Important Dates** with attached proof documents.
 - **Subscriptions (`/subscriptions`):** Monitor recurring monthly/annual plans and renewal dates.
@@ -58,6 +64,14 @@ Important personal paperwork—insurance policies, medical lab reports, tax retu
   - *"Summarise all my insurance policies."* (Matches extracted policy text and classifications even if a file was named `abc.pdf` or filed under **Other**.)
   - *"How many uploaded documents are subscriptions?"*
   - *"Find all bill due dates in Vault Root and add them to reminders."* (Discovers due dates across random-named files and shows an interactive confirmation card before saving reminders.)
+
+For a single reminder, give one date such as `2027-03-15`. Relative dates like “tomorrow” require a saved time zone. The assistant asks for clarification when the date is ambiguous. Check the proposed day before confirming.
+
+### Sharing, exports and account deletion
+
+- **Sharing** — Archiving a document revokes public links. Restoring it keeps those links disabled. Create a new link to share it again.
+- **Account export** — JSON includes document details, extracted text, folders, linked records, comparisons, evidence packs and readiness plans. Personal searches, profiles and conversations are scoped to the requester. The export omits original file bytes, storage paths and sharing credentials. Download original files separately.
+- **Account deletion** — Owners can cancel in **Profile** before the deadline. The default grace period is 30 days. Sign-in, data access and billing remain active during this time. Cancel renewals separately in **Billing**.
 
 ---
 
@@ -122,80 +136,83 @@ flowchart TD
 
 ## Run Locally
 
-### 1. Prerequisites
-- **Node.js `>= 20.9.0`** and **npm `>= 8.0.0`**
-- **PostgreSQL 15+** (Supabase Postgres, Neon, or local Postgres)
-- **Clerk** keys (required in production; dev stubs activate locally if omitted)
-- **Supabase Storage** keys (recommended for private `documents` bucket; local disk fallback works in dev)
+Use Node.js 20.9+, npm 8+ and a development PostgreSQL database. If you already have a checkout, open its root and keep your existing `.env.local`.
 
-### 2. Install & Configure Environment
+### 1. Install and configure
+
 ```bash
 git clone https://github.com/Ved052007/lifekeeper.git
 cd lifekeeper
-npm install
-cp .env.example .env.local
+npm ci
 ```
 
-Minimum variables to set in `.env.local`:
+For a fresh checkout, copy [.env.example](.env.example) to `.env.local` with `Copy-Item .env.example .env.local` in PowerShell. Keep secrets out of Git.
 
-```env
-DATABASE_URL="postgresql://..."
-DIRECT_URL="postgresql://..."
-NEXT_PUBLIC_APP_URL="http://localhost:3000"
-ENCRYPTION_KEY="replace-with-at-least-32-random-characters"
-CRON_SECRET="replace-with-a-random-secret"
+| Setting | Development value |
+| --- | --- |
+| `NEXT_PUBLIC_APP_URL` | `http://localhost:3000` |
+| `DATABASE_URL` | Application connection. For Supabase transaction pooling, use port 6543 with `pgbouncer=true`. |
+| `DIRECT_URL` | Direct connection or session pooler for migrations, usually port 5432. Point both URLs at the same database. |
+| `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Matching Clerk test keys for sign-in. Without keys, development mode offers a signed-out preview. |
+| `ENCRYPTION_KEY`, `CRON_SECRET` | Separate random secrets. Use at least 32 characters for the encryption key. |
+| `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase project settings for private storage. Keep the service role key on the server. |
 
-# Clerk Auth
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY="pk_test_..."
-CLERK_SECRET_KEY="sk_test_..."
+### 2. Prepare a development database and storage
 
-# Supabase Private Storage
-NEXT_PUBLIC_SUPABASE_URL="https://[PROJECT].supabase.co"
-NEXT_PUBLIC_SUPABASE_ANON_KEY="eyJ..."
-SUPABASE_SERVICE_ROLE_KEY="eyJ..."
+Confirm the database target before applying migrations. For an existing database, run the status command first and investigate any schema drift. These commands load `.env.local` explicitly for Prisma.
 
-# Optional AI Keys (deterministic fallback runs if omitted)
-GEMINI_API_KEY="AIza..."
-OPENROUTER_API_KEY=""
-OPENAI_API_KEY=""
-ANTHROPIC_API_KEY=""
-```
-
-### 3. Prepare Storage & Database
 ```bash
-# Ensure private 'documents' storage bucket exists in Supabase
-node scripts/ensure-storage-bucket.mjs
-
-# Generate Prisma Client and apply all 18 migrations
-npm run db:generate
-npm run db:deploy
+node --env-file=.env.local node_modules/prisma/build/index.js migrate deploy
+node --env-file=.env.local node_modules/prisma/build/index.js migrate status
 ```
 
-*(Optional)* Seed sample workspace data:
-```bash
-npm run db:seed
-```
+When the shell supplies both URLs, use `npm run db:deploy` and `npm run db:status`. For Supabase Storage, run `node scripts/ensure-storage-bucket.mjs` to create a private `documents` bucket if missing. Check an existing bucket’s privacy settings separately.
 
-### 4. Start the App
-```bash
-npm run dev
-```
+### 3. Start the app and workers
 
-Open **[http://localhost:3000](http://localhost:3000)**.
+Run `npm run dev` and open [the dashboard](http://localhost:3000/dashboard). Run `npm run dev:inngest` in a second terminal for background jobs. For optional OCR, follow the [Docling guide](DOCLING_INTEGRATION.md).
 
-*(Optional)* Run Inngest or the local Python Docling OCR microservice in separate terminals:
-```bash
-npm run dev:inngest
-npm run dev:docling
-```
+### If the dashboard says “Failed to load dashboard data”
+
+Open [the database health check](http://localhost:3000/api/v1/health).
+
+- **503 unhealthy** — Check the database host and project status. If Supabase is paused, resume it and wait for restoration to finish. Retry the health check before reloading the dashboard. Starting Inngest cannot restore database connectivity.
+- **200 healthy** — PostgreSQL answered a simple query. If the dashboard still fails, check the Clerk session, migration status and failed request in the Next.js terminal.
+
+Restart the app after changing `.env.local`.
+
+## Reminders and billing
+
+### Email reminders
+
+Set `RESEND_API_KEY` and `REMINDER_EMAIL_FROM` on the server using a verified Resend sender. Restart the app, check notification preferences and select email when creating a reminder. The form hides this option until both settings are present and leaves it off by default.
+
+Inngest checks due reminders every 15 minutes. As an alternative, schedule `POST /api/v1/cron/process-reminders` with `Authorization: Bearer <CRON_SECRET>`. Choose one scheduler. Failed email can retry independently of the in-app alert. `ACCEPTED` means Resend returned a receipt. Verify inbox delivery separately.
+
+### Stripe subscriptions
+
+1. Start in Stripe test mode. Set `STRIPE_SECRET_KEY`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET` and `INTERNAL_API_KEY`.
+2. Configure the plans you offer with `STRIPE_PRICE_STARTER`, `STRIPE_PRICE_PROFESSIONAL`, `STRIPE_PRICE_AGENCY` and `STRIPE_PRICE_ENTERPRISE`. Add the Enterprise variable manually if needed. Enable subscription updates for those prices in the Stripe customer portal.
+3. Send the [configured Stripe events](src/lib/stripe-server.ts) to `POST /api/v1/webhooks/stripe`.
+4. New subscriptions use Checkout. Owners and admins confirm changes to existing subscriptions in the portal. Abandon a change and verify the original subscription stays active. Then confirm a change and verify that the webhook updates the plan without creating a duplicate.
+
+## Before deploying
+
+- Run `npm run check:production-env` with production settings in the process environment. The [validator](scripts/validate-production-env.mjs) checks live Clerk keys, HTTPS URLs, database and storage settings, encryption, `CRON_SECRET`, `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`. Check Resend and Stripe price IDs separately.
+- Test backup restoration on a staging copy, review migrations and run `npm run db:deploy` against the intended target. Verify private uploads and downloads with a signed-in test account.
+- Configure `/api/v1/webhooks/clerk` with `CLERK_WEBHOOK_SECRET` and register `/api/inngest`. Verify a scheduled reminder reaches a test inbox.
+- Review legacy deletion requests before enabling daily `POST /api/v1/cron/hard-delete` with `Authorization: Bearer <CRON_SECRET>`. For billing, schedule daily `GET /api/v1/cron/sync-subscriptions` with `Authorization: Bearer <INTERNAL_API_KEY>`.
+- Complete the [staging checklist](docs/engineering/VERIFICATION.md#staging-acceptance-still-required) and review [open issues](docs/engineering/ISSUES.md) before public launch.
 
 ---
 
 ## Testing, Linting & Verification
 
+The [integration run](docs/engineering/VERIFICATION.md#e-drive-integration) passed 529 Jest tests, 23 regression tests, 18 migration checks, the build-scope type check and the production build. ESLint reported 2,003 warnings and zero errors. Jest ran without Google AI keys. The build used synthetic Clerk settings and a fixture database URL.
+
 ```bash
 # Unit & integration tests (Jest)
-npm test
+npm test -- --runInBand --silent
 
 # Build-scope TypeScript check & ESLint
 npm run type-check
