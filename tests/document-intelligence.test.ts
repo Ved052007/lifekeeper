@@ -472,7 +472,7 @@ test('a second approval saves corrections and preserves the existing links witho
   const result = await approveDocumentIntelligence('doc', 'org', 'user', {
     previousReview: null, issuer: 'Corrected', summary: '', classification: 'INSURANCE', createReminder: true, createAsset: true,
   });
-  expect(result.document.analysis.intelligence).toMatchObject({
+  expect((result.document.analysis as { intelligence?: unknown }).intelligence).toMatchObject({
     issuer: { value: 'Corrected' }, summary: '', linkedReminderId: 'rem', linkedAssetId: 'asset',
   });
   expect(prisma.lifeReminder.create).not.toHaveBeenCalled();

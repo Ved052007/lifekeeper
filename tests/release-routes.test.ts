@@ -10,11 +10,15 @@ jest.mock('@clerk/nextjs/server', () => ({
   currentUser: async () => ({ id: 'identity', emailAddresses: [] }),
 }));
 jest.mock('@/lib/db', () => {
-  const models = ['folder', 'document', 'documentComparison', 'lifeGraphNode', 'lifeGraphEdge', 'lifeReadinessPlan',
+  const models = ['folder', 'documentComparison', 'lifeGraphNode', 'lifeGraphEdge', 'lifeReadinessPlan',
     'lifeEvidencePack', 'lifeProfile', 'savedSearch', 'personalSubscription', 'personalBill', 'personalWarranty',
     'lifeAsset', 'lifeReminder', 'conversation'];
   const client = {
     ...Object.fromEntries(models.map(name => [name, { findMany: jest.fn().mockResolvedValue([{ id: name }]) }])),
+    document: {
+      findMany: jest.fn().mockResolvedValue([{ id: 'document' }]),
+      findFirst: jest.fn().mockResolvedValue(null),
+    },
     organization: { findUnique: jest.fn().mockResolvedValue({ id: 'org', stripeCustomerId: 'cus' }) },
     user: { findUnique: jest.fn().mockResolvedValue({ id: 'owner', organizationId: 'org', role: 'OWNER' }) },
     subscription: {
@@ -23,7 +27,6 @@ jest.mock('@/lib/db', () => {
       count: jest.fn().mockResolvedValue(1), update: jest.fn(),
     },
   };
-  Object.assign(client.document, { findFirst: jest.fn().mockResolvedValue(null) });
   return { db: client, prisma: client };
 });
 jest.mock('@/lib/stripe-server', () => ({ stripe: {
