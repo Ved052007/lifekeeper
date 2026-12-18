@@ -1,0 +1,36 @@
+import { timingSafeEqual } from 'node:crypto'
+import { serve } from 'inngest/next'
+import { inngest } from '@/lib/inngest/client'
+import { inngestFunctions } from '@/lib/inngest/functions'
+
+export const runtime = 'nodejs'
+export const maxDuration = 300
+const origin = 'https://lifekeeper-staging-worker-28657156.vercel.app'
+const handler = serve({
+  client: inngest,
+  functions: inngestFunctions,
+  signingKey: process.env.INNGEST_SIGNING_KEY,
+  serveHost: origin,
+  servePath: '/api/inngest',
+  streaming: false,
+})
+const deny = () => new Response(null, {status: 401})
+function configured() {
+  return process.env.INNGEST_ENV === 'lifekeeper-staging' &&
+    !!process.env.INNGEST_SIGNING_KEY && !!process.env.INNGEST_EVENT_KEY
+}
+
+export async function POST(request) {
+  if (!configured() || !request.headers.get('x-inngest-signature')) return deny()
+  return handler.POST(request)
+}
+
+export async function PUT(request) {
+  const expected = process.env.WORKER_SYNC_TOKEN
+  const provided = request.headers.get('authorization') || ''
+  if (!configured() || !expected || request.url !== origin + '/api/inngest') return deny()
+  const actual = Buffer.from(provided)
+  const target = Buffer.from('Bearer ' + expected)
+  if (actual.length !== target.length || !timingSafeEqual(actual, target)) return deny()
+  return handler.PUT(request)
+}

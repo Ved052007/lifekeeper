@@ -1,0 +1,5 @@
+export default {
+  poweredByHeader: false,
+  serverExternalPackages: ['swagger-jsdoc','pdf-parse','tesseract.js','exceljs'],
+  outputFileTracingIncludes:{'/api/inngest':['node_modules/tesseract.js-core/*.wasm']},
+}
