@@ -418,3 +418,20 @@ The live GitHub main tip was 821f5f1. E drive already contained it, plus 3921468
 | git diff --check | Clean against both the E snapshot and GitHub baseline. |
 
 The previous hosted staging checklist remains open. This merge does not validate real provider credentials, mail receipt, live billing or hosted data recovery.
+
+## December 18, 2026 staging integrations
+
+Staging uses the protected web preview at `https://lifekeeper-staging-28657156.vercel.app` and a dedicated signed worker at `https://lifekeeper-staging-worker-28657156.vercel.app/api/inngest`. Keep Inngest registered to the worker. Its Vercel Production slot serves the staging branch.
+
+- Supabase reported 18 completed migrations, zero unfinished migrations and a private `documents` bucket. The project differs from the local database configuration.
+- Vercel stores `GOOGLE_GENERATIVE_AI_API_KEY` as sensitive in web Preview and worker Production. The signed worker completed an Inngest event with an absent document as skipped.
+- In the empty staging project, a synthetic text invoice went through private storage, `document/inbox.requested`, the signed worker, Gemini and database persistence. Inngest returned `ready`. Capture evidence recorded `provider=used` and `model=google-gemini-intelligence`. The invoice number, amount and due date matched the fixture. The Inbox record reached REVIEW. The fixture was created directly in staging, so browser upload and signed-in dispatch remain UNVERIFIED. After cleanup, organizations, users, documents, captures and files in the documents bucket all counted zero.
+- `npm run type-check`, 28 Node regression tests and seven authentication tests passed locally. The proxy restricts requests to the configured HTTPS origin and excludes Vercel automation and session credentials. Clerk SDK 7.15.2 supports this proxy. Configure `NEXT_PUBLIC_CLERK_PROXY_URL` to the exact app origin plus `/__clerk`, matching the live Clerk domain setting, with local sign-in and sign-up paths. Leave the proxy variable unset for test keys.
+- Billing is in test mode. Stripe and Clerk webhook delivery, Pinecone search, external Docling, reminder email, OCR on scans and authenticated account workflows remain UNVERIFIED on staging. Webhook secrets and Resend settings were absent on the applicable deployments during the check. Anonymous preview requests encounter Vercel authentication. Keep provider webhook access separate from the private UI.
+- Vercel web preview `dpl_7ZyMGPXwsGg8sH9t77mCUFEb4cTc` and worker `dpl_7pr3kE1UqFAMMLggZMR3rZrz2q73` reached READY. `vercel inspect` and the alias API confirmed the targets. The web health route and `/__clerk/v1/environment` returned 200. With temporary Vercel automation access, Chromium loaded the sign-in and sign-up forms via the same-origin proxy with live keys. No credentials were submitted. The temporary access was revoked. Clerk displayed the default “My Application” name, and the browser blocked the optional Vercel feedback script under CSP.
+
+## December 19, 2026 preview configuration
+
+The earlier live-key configuration has been superseded. The protected preview uses Clerk Core 3 with development keys and the production-only proxy disabled. Chromium confirmed a Google authorization redirect with a client ID before the database switch. The test stopped before account authentication.
+
+The web preview and signed worker now share the original Supabase project used by localhost. The earlier empty staging database assumptions no longer apply. Vercel confirmed both targets. The deployed health and sign-in endpoints returned HTTP 200, and the sign-in page retained the expected Clerk key. An Inngest event for nonexistent IDs completed with the expected skipped result. Read-only checks confirmed the account mapping and matching storage paths. Signed-in vault rendering remains UNVERIFIED.

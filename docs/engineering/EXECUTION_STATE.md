@@ -32,3 +32,11 @@ Local remediation of seven named release findings is complete for the scope in [
 ## E drive integration
 
 The local E integration combines the original E work (backup/e-before-integration at a30aed1) with 1a6ea28. The isolated build and automated suites passed. See [integration verification](VERIFICATION.md#e-drive-integration). Hosted verification and remaining audit items are still open.
+
+## December 18, 2026 staging integrations
+
+The protected preview renders both Clerk forms with live keys. The separate signed worker processed a synthetic text invoice using Gemini and private staging storage. Signed-in browser workflows, webhook delivery and email remain open. See the [staging checks](VERIFICATION.md#december-18-2026-staging-integrations).
+
+## December 19, 2026 preview configuration
+
+The protected preview uses Clerk development credentials with Core 3. Both services now use the original Supabase project. Treat this database and bucket as live data. Run synthetic write tests only in an isolated project. See the [switch verification](VERIFICATION.md#december-19-2026-preview-configuration).

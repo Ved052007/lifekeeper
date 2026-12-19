@@ -61,3 +61,7 @@ export async function clerkClient() {
     },
   }
 }
+
+export function clerkFrontendApiProxy() {
+  return new Response(null, { status: 404 })
+}

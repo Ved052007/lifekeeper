@@ -60,7 +60,6 @@ export function Header({ onMobileMenuToggle, showNavigation = true, donationBann
                     avatarBox: 'w-9 h-9 rounded-full',
                   },
                 }}
-                afterSignOutUrl="/"
               />
             )}
           </div>

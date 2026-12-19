@@ -58,7 +58,7 @@
     "@ai-sdk/provider": "4.0.22",
     "@ai-sdk/provider-utils": "5.0.54",
     "@ai-sdk/react": "4.0.131",
-    "@clerk/nextjs": "6.39.7",
+    "@clerk/nextjs": "7.15.2",
     "@hello-pangea/dnd": "^18.0.1",
     "@hookform/resolvers": "^5.1.1",
     "@pinecone-database/pinecone": "^6.1.2",
