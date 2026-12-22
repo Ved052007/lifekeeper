@@ -1,3 +1,5 @@
+import { deadlineDay, deadlineId, documentReminderFields, documentReminderIndex } from '@/lib/reminders/deadlines';
+import type { LifeReminder } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { computeReminderDate, formatRecordCurrency } from '@/lib/records/schemas';
 import type { Prisma } from '@prisma/client';
@@ -140,7 +142,7 @@ export async function approveDocumentIntelligence(
         return JSON.stringify(saved ?? null) !== JSON.stringify(value ?? null);
       });
       if (changed) throw new ProcessingConflictError('Already approved. Open the linked record to make changes.');
-      return { success: true, alreadyApproved: true, document, intelligence: existingIntel, createdReminder: null, createdAsset: null };
+      return { success: true, alreadyApproved: true, document, intelligence: existingIntel, createdReminder: null, createdReminders: [], createdAsset: null };
     }
 
     // Merge approved and edited values
@@ -149,7 +151,10 @@ export async function approveDocumentIntelligence(
     const vendor = input.vendor !== undefined ? input.vendor : existingIntel.vendor?.value ?? null;
     const documentDate = input.documentDate !== undefined ? input.documentDate : existingIntel.documentDate?.value ?? null;
     const amount = input.amount !== undefined ? input.amount : existingIntel.amount?.value ?? null;
-    const currency = input.currency !== undefined ? input.currency : existingIntel.currency?.value ?? 'USD';
+    const currency = input.currency !== undefined ? input.currency : existingIntel.currency?.value ?? null;
+    if (amount != null && (!currency || !/^[A-Z]{3}$/.test(currency))) {
+      throw new ProcessingConflictError('Confirm a three-letter currency for this amount before approving');
+    }
     const dueDate = input.dueDate !== undefined ? input.dueDate : existingIntel.dueDate?.value ?? null;
     const expirationDate = input.expirationDate !== undefined ? input.expirationDate : existingIntel.expirationDate?.value ?? null;
     const renewalDate = input.renewalDate !== undefined ? input.renewalDate : existingIntel.renewalDate?.value ?? null;
@@ -159,28 +164,49 @@ export async function approveDocumentIntelligence(
     const relevantTerms = input.relevantTerms !== undefined ? input.relevantTerms : existingIntel.relevantTerms?.value ?? [];
     const summary = input.summary ?? existingIntel.summary ?? '';
 
-    const now = new Date().toISOString();
+    const previousTime = Date.parse(existingIntel.reviewedAt ?? '');
+    const now = new Date(Math.max(Date.now(), Number.isFinite(previousTime) ? previousTime + 1 : 0)).toISOString();
 
-    // 1. Provision LifeReminder if due date or renewal date exists
-    let createdReminder = null;
+    // The scalar link stays compatible with earlier clients. Each distinct deadline
+    // shares its identity with the assistant and the reminder suggestion flow.
+    const createdReminders: LifeReminder[] = [];
+    let existingReminder: Pick<LifeReminder, 'id' | 'title'> | undefined;
     if (!alreadyApproved && input.createReminder !== false) {
-      const targetDate = dueDate || renewalDate || expirationDate;
-      if (targetDate) {
-        const parsedDate = new Date(targetDate);
-        if (!Number.isFinite(parsedDate.getTime())) {
-          throw new ProcessingConflictError('Choose a valid reminder date before approving');
+      const deadlines = [
+        ['due_date', dueDate, 'Payment'],
+        ['renewal_date', renewalDate, 'Renewal'],
+        ['expiration_date', expirationDate, 'Expiration'],
+      ] as const;
+      const targets = deadlines.flatMap(([kind, raw, label]) => {
+        if (!raw) return [];
+        const day = deadlineDay(raw);
+        if (!day) throw new ProcessingConflictError('Choose a valid reminder date before approving');
+        return [{ kind, label, day, id: deadlineId(organizationId, documentId, kind, day) }];
+      });
+      const existing = targets.length ? await tx.lifeReminder.findMany({
+        where: { organizationId, OR: [{ documentId }, { id: { in: targets.map(target => target.id) } }] },
+        select: documentReminderFields,
+      }) : [];
+      const scheduled = documentReminderIndex(organizationId, existing);
+      const dates = {
+        dueDate: deadlineDay(dueDate), renewalDate: deadlineDay(renewalDate), expirationDate: deadlineDay(expirationDate),
+      };
+      for (const { kind, day, id, label } of targets) {
+        const match = scheduled(documentId, kind, day, dates);
+        if (match) {
+          // A detached or reassigned reminder still owns its original key.
+          // Suppress the duplicate but never restore a link the user removed.
+          if (match.documentId === documentId) existingReminder ??= match;
+          continue;
         }
-        const isDue = Boolean(dueDate);
-        const reminderTitle = isDue
-          ? `Pay ${issuer || vendor || 'Bill'}${amount != null ? `: ${formatRecordCurrency(amount, currency)}` : ''}`
-          : `${issuer || vendor || 'Document'} ${renewalDate ? 'Renewal' : 'Expiration'}`;
-
-        createdReminder = await tx.lifeReminder.create({
+        const parsedDate = new Date(day);
+        const isDue = kind === 'due_date';
+        const title = isDue
+          ? `Pay ${issuer || vendor || 'Bill'}${amount != null && currency ? `: ${formatRecordCurrency(amount, currency)}` : ''}`
+          : `${issuer || vendor || 'Document'} ${label}`;
+        createdReminders.push(await tx.lifeReminder.create({
           data: {
-            organizationId,
-            userId,
-            documentId,
-            title: reminderTitle,
+            id, organizationId, userId, documentId, title,
             description: `${classification} record (${invoiceNumber || policyNumber || document.name})`,
             category: mapClassificationToLifeCategory(classification),
             dueDate: parsedDate,
@@ -189,19 +215,12 @@ export async function approveDocumentIntelligence(
             reminderChannels: { inApp: true, email: false },
             priority: isDue ? 'HIGH' : 'MEDIUM',
             status: 'UPCOMING',
-            extractedMetadata: {
-              invoiceNumber,
-              policyNumber,
-              amount,
-              currency,
-              issuer,
-              vendor,
-              approvedAt: now,
-            },
+            extractedMetadata: { deadlineKind: kind, invoiceNumber, policyNumber, amount, currency, issuer, vendor, approvedAt: now },
           },
-        });
+        }));
       }
     }
+    const createdReminder = createdReminders[0] ?? null;
 
     // 2. Provision LifeAsset if insurance, warranty, or valuable asset
     let createdAsset = null;
@@ -221,7 +240,7 @@ export async function approveDocumentIntelligence(
             name: assetName,
             category: mapClassificationToLifeCategory(classification),
             identifier: policyNumber || invoiceNumber || null,
-            estimatedValue: amount || null,
+            estimatedValue: amount,
             currency: currency || 'USD',
             metadata: {
               warrantyDuration,
@@ -238,95 +257,40 @@ export async function approveDocumentIntelligence(
       }
     }
 
-    // Build the updated intelligence object
+    // Approval is a user decision, not new extraction evidence. A corrected
+    // value must not inherit a quote for the previous value.
+    function reviewed<T>(value: T, previous?: { value?: T; confidence: number; sourceText?: string | null; isEdited?: boolean }) {
+      const changed = JSON.stringify(previous?.value ?? null) !== JSON.stringify(value);
+      return {
+        value,
+        confidence: changed ? 0 : previous?.confidence ?? 0,
+        sourceText: changed ? null : previous?.sourceText ?? null,
+        isEdited: changed || previous?.isEdited === true,
+      };
+    }
     const updatedIntelligence: ExtractedIntelligence = {
       ...existingIntel,
-      classification: {
-        value: classification,
-        confidence: 1.0,
-        sourceText: existingIntel.classification?.sourceText || null,
-        isEdited: classification !== existingIntel.classification?.value,
-      },
-      issuer: {
-        value: issuer,
-        confidence: 1.0,
-        sourceText: existingIntel.issuer?.sourceText || null,
-        isEdited: issuer !== existingIntel.issuer?.value,
-      },
-      vendor: {
-        value: vendor,
-        confidence: 1.0,
-        sourceText: existingIntel.vendor?.sourceText || null,
-        isEdited: vendor !== existingIntel.vendor?.value,
-      },
-      documentDate: {
-        value: documentDate,
-        confidence: 1.0,
-        sourceText: existingIntel.documentDate?.sourceText || null,
-        isEdited: documentDate !== existingIntel.documentDate?.value,
-      },
-      amount: {
-        value: amount,
-        confidence: 1.0,
-        sourceText: existingIntel.amount?.sourceText || null,
-        isEdited: amount !== existingIntel.amount?.value,
-      },
-      currency: {
-        value: currency,
-        confidence: 1.0,
-        sourceText: existingIntel.currency?.sourceText || null,
-        isEdited: currency !== existingIntel.currency?.value,
-      },
-      dueDate: {
-        value: dueDate,
-        confidence: 1.0,
-        sourceText: existingIntel.dueDate?.sourceText || null,
-        isEdited: dueDate !== existingIntel.dueDate?.value,
-      },
-      expirationDate: {
-        value: expirationDate,
-        confidence: 1.0,
-        sourceText: existingIntel.expirationDate?.sourceText || null,
-        isEdited: expirationDate !== existingIntel.expirationDate?.value,
-      },
-      renewalDate: {
-        value: renewalDate,
-        confidence: 1.0,
-        sourceText: existingIntel.renewalDate?.sourceText || null,
-        isEdited: renewalDate !== existingIntel.renewalDate?.value,
-      },
-      warrantyDuration: {
-        value: warrantyDuration,
-        confidence: 1.0,
-        sourceText: existingIntel.warrantyDuration?.sourceText || null,
-        isEdited: warrantyDuration !== existingIntel.warrantyDuration?.value,
-      },
-      invoiceNumber: {
-        value: invoiceNumber,
-        confidence: 1.0,
-        sourceText: existingIntel.invoiceNumber?.sourceText || null,
-        isEdited: invoiceNumber !== existingIntel.invoiceNumber?.value,
-      },
-      policyNumber: {
-        value: policyNumber,
-        confidence: 1.0,
-        sourceText: existingIntel.policyNumber?.sourceText || null,
-        isEdited: policyNumber !== existingIntel.policyNumber?.value,
-      },
-      relevantTerms: {
-        value: relevantTerms,
-        confidence: 1.0,
-        sourceText: existingIntel.relevantTerms?.sourceText || null,
-        isEdited: JSON.stringify(relevantTerms) !== JSON.stringify(existingIntel.relevantTerms?.value),
-      },
+      classification: reviewed(classification, existingIntel.classification),
+      issuer: reviewed(issuer, existingIntel.issuer),
+      vendor: reviewed(vendor, existingIntel.vendor),
+      documentDate: reviewed(documentDate, existingIntel.documentDate),
+      amount: reviewed(amount, existingIntel.amount),
+      currency: reviewed(currency, existingIntel.currency),
+      dueDate: reviewed(dueDate, existingIntel.dueDate),
+      expirationDate: reviewed(expirationDate, existingIntel.expirationDate),
+      renewalDate: reviewed(renewalDate, existingIntel.renewalDate),
+      warrantyDuration: reviewed(warrantyDuration, existingIntel.warrantyDuration),
+      invoiceNumber: reviewed(invoiceNumber, existingIntel.invoiceNumber),
+      policyNumber: reviewed(policyNumber, existingIntel.policyNumber),
+      relevantTerms: reviewed(relevantTerms, existingIntel.relevantTerms),
       summary,
       extractionStatus: 'SUCCESS',
       reviewStatus: 'APPROVED',
       reviewedAt: now,
       reviewedBy: userId,
       rejectionReason: null,
-      linkedReminderId: createdReminder?.id || existingIntel.linkedReminderId || null,
-      linkedReminderTitle: createdReminder?.title || existingIntel.linkedReminderTitle || null,
+      linkedReminderId: createdReminder?.id || existingReminder?.id || existingIntel.linkedReminderId || null,
+      linkedReminderTitle: createdReminder?.title || existingReminder?.title || existingIntel.linkedReminderTitle || null,
       linkedAssetId: createdAsset?.id || existingIntel.linkedAssetId || null,
       linkedAssetName: createdAsset?.name || existingIntel.linkedAssetName || null,
     };
@@ -348,7 +312,8 @@ export async function approveDocumentIntelligence(
           overriddenFields: [
             ...Object.entries(updatedIntelligence).filter(([field, value]) =>
               Object.hasOwn(input, field) && value && typeof value === 'object' &&
-              'isEdited' in value && value.isEdited).map(([field]) => field),
+              'isEdited' in value && value.isEdited && 'value' in value &&
+              JSON.stringify(value.value) !== JSON.stringify(jsonObject(existingIntel[field as keyof ExtractedIntelligence]).value ?? null)).map(([field]) => field),
             ...(input.summary !== undefined && input.summary !== existingIntel.summary ? ['summary'] : []),
           ],
           },
@@ -366,6 +331,7 @@ export async function approveDocumentIntelligence(
       document: updatedDoc,
       intelligence: updatedIntelligence,
       createdReminder,
+      createdReminders,
       createdAsset,
     };
   });

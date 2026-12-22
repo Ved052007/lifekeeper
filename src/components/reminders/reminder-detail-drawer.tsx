@@ -1,7 +1,9 @@
 'use client';
 
+import { deadlineLabel } from '@/lib/reminders/calendar';
 import * as React from 'react';
 import Link from 'next/link';
+import { formatRecordCurrency } from '@/lib/records/spending';
 import {
   Dialog,
   DialogContent,
@@ -33,9 +35,11 @@ import {
   PRIORITY_BADGE_STYLE,
   STATUS_BADGE_STYLE,
   formatUrgencyText,
+  isClosedReminder,
 } from './types';
 
 interface ReminderDetailDrawerProps {
+  timeZone?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   reminder: ReminderItem | null;
@@ -48,6 +52,7 @@ interface ReminderDetailDrawerProps {
 }
 
 export function ReminderDetailDrawer({
+  timeZone,
   open,
   onOpenChange,
   reminder,
@@ -64,7 +69,8 @@ export function ReminderDetailDrawer({
   const prioStyle = PRIORITY_BADGE_STYLE[reminder.priority] || PRIORITY_BADGE_STYLE.MEDIUM;
   const statusStyle = STATUS_BADGE_STYLE[reminder.status] || STATUS_BADGE_STYLE.UPCOMING;
 
-  const formattedDueDate = new Date(reminder.dueDate).toLocaleDateString('en-US', {
+  const formattedDueDate = deadlineLabel(new Date(reminder.dueDate), timeZone).toLocaleDateString('en-US', {
+    timeZone: 'UTC',
     weekday: 'short',
     month: 'short',
     day: 'numeric',
@@ -72,14 +78,15 @@ export function ReminderDetailDrawer({
   });
 
   const formattedReminderDate = reminder.reminderDate
-    ? new Date(reminder.reminderDate).toLocaleDateString('en-US', {
+    ? deadlineLabel(new Date(reminder.reminderDate), timeZone).toLocaleDateString('en-US', {
+        timeZone: 'UTC',
         month: 'short',
         day: 'numeric',
         year: 'numeric',
       })
     : null;
 
-  const isFinished = reminder.status === 'COMPLETED' || reminder.status === 'DISMISSED';
+  const isFinished = isClosedReminder(reminder);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -215,7 +222,7 @@ export function ReminderDetailDrawer({
                   <div>
                     <div className="text-xs font-medium text-foreground">{reminder.bill.provider} Bill</div>
                     <div className="text-[10px] text-muted-foreground">
-                      Amount: {reminder.bill.currency} {reminder.bill.amount.toFixed(2)}
+                      Amount: {formatRecordCurrency(reminder.bill.amount, reminder.bill.currency)}
                     </div>
                   </div>
                 </div>
@@ -236,7 +243,7 @@ export function ReminderDetailDrawer({
                   <div>
                     <div className="text-xs font-medium text-foreground">{reminder.warranty.product} Warranty</div>
                     <div className="text-[10px] text-muted-foreground">
-                      Expires: {reminder.warranty.expirationDate ? new Date(reminder.warranty.expirationDate).toLocaleDateString() : '—'}
+                      Expires: {reminder.warranty.expirationDate ? new Date(reminder.warranty.expirationDate).toLocaleDateString(undefined, { timeZone: 'UTC' }) : '—'}
                     </div>
                   </div>
                 </div>

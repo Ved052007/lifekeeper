@@ -186,6 +186,7 @@ describe('Lifekeeper Personal Records Module', () => {
         'ASSET'
       );
       expect(assetDraft.purchasePrice).toBe(2499);
+      expect(assetDraft.estimatedValue).toBeUndefined();
       expect(assetDraft.currency).toBe('USD');
       expect(assetDraft.receiptDocumentId).toBe('doc-laptop-receipt');
       expect(assetDraft.createLinkedWarranty).toBe(true);
@@ -208,7 +209,7 @@ describe('Lifekeeper Personal Records Module', () => {
       expect(CreateSubscriptionSchema.safeParse({ name: '', provider: 'Apple', price: -5 }).success).toBe(false);
       expect(CreateBillSchema.safeParse({ provider: 'ConEd', amount: 140, dueDate: '' }).success).toBe(false);
       expect(CreateWarrantySchema.safeParse({ product: 'MacBook Pro 16"' }).success).toBe(true);
-      expect(CreateAssetSchema.safeParse({ name: 'MacBook Pro 16"', purchasePrice: 2499 }).success).toBe(true);
+      expect(CreateAssetSchema.safeParse({ name: 'MacBook Pro 16"', purchasePrice: 2499, currency: 'USD' }).success).toBe(true);
       expect(
         CreateImportantDateSchema.safeParse({
           title: 'Renew Passport',
@@ -548,6 +549,9 @@ describe('Lifekeeper Personal Records Module', () => {
         id: 'date-1',
         dueDate: new Date('2028-02-01'),
         reminderLeadDays: 30,
+        updatedAt: new Date('2027-12-01'),
+        extractedMetadata: { idempotencyKeys: ['old'] },
+        reminderChannels: { inApp: false, email: true, push: true },
       });
       (prisma.lifeReminder.update as jest.Mock).mockResolvedValue({
         ...created,
@@ -560,7 +564,18 @@ describe('Lifekeeper Personal Records Module', () => {
         UpdateImportantDateSchema.parse({ status: 'COMPLETED' })
       );
       expect(updated?.status).toBe('COMPLETED');
+      expect((prisma.lifeReminder.update as jest.Mock).mock.calls.at(-1)[0].data).not.toHaveProperty('reminderDate');
 
+      expect((prisma.lifeReminder.update as jest.Mock).mock.calls.at(-1)[0].data).not.toHaveProperty('reminderChannels');
+      await updateImportantDate(ORG_ID, 'date-1', UpdateImportantDateSchema.parse({
+        reminderLeadDays: 5, reminderChannels: { inApp: true },
+      }));
+      const changed = (prisma.lifeReminder.update as jest.Mock).mock.calls.at(-1)[0];
+      expect(changed.where).toEqual({ id: 'date-1', organizationId: ORG_ID, updatedAt: new Date('2027-12-01') });
+      expect(changed.data.reminderChannels).toEqual({ inApp: true, email: true, push: true });
+      expect(changed.data.extractedMetadata).toEqual({
+        idempotencyKeys: ['old'], scheduleRevision: changed.data.updatedAt.getTime(),
+      });
       (prisma.lifeReminder.delete as jest.Mock).mockResolvedValue({ id: 'date-1' });
       expect(await deleteImportantDate(ORG_ID, 'date-1')).toBe(true);
     });
@@ -568,6 +583,7 @@ describe('Lifekeeper Personal Records Module', () => {
 
   describe('AI Integration: Approved Document -> Personal Record Conversion', () => {
     beforeEach(() => {
+      (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValue([]);
       jest.mocked(prisma.$transaction).mockImplementation(
         async (operation: (tx: typeof prisma) => Promise<unknown>) => operation(prisma),
       );
@@ -703,4 +719,40 @@ describe('Lifekeeper Personal Records Module', () => {
       expect(prisma.document.update).toHaveBeenCalledTimes(1);
     });
   });
+});
+
+test('invalid record dates cannot roll forward, erase an optional date or imply payment', () => {
+  const bill = { provider: 'Fixture', currency: 'EUR', amount: 0, dueDate: '2032-02-29' };
+  for (const value of ['2031-02-29', '03/04/2032', '2032-04-31T10:00:00Z', 'invalid']) {
+    expect(CreateBillSchema.safeParse({ ...bill, dueDate: value }).success).toBe(false);
+    expect(UpdateSubscriptionSchema.safeParse({ nextPaymentDate: value }).success).toBe(false);
+  }
+  expect(UpdateSubscriptionSchema.parse({ nextPaymentDate: '' }).nextPaymentDate).toBeNull();
+  expect(UpdateBillSchema.safeParse({ dueDate: null }).success).toBe(false);
+  expect(CreateBillSchema.safeParse({ ...bill, paidAt: bill.dueDate }).success).toBe(false);
+  expect(UpdateBillSchema.safeParse({ paymentStatus: 'PAID', paidAt: null }).success).toBe(false);
+  expect(UpdateBillSchema.safeParse({ paymentStatus: 'UPCOMING', paidAt: bill.dueDate }).success).toBe(false);
+  expect(CreateBillSchema.parse({ ...bill, paymentStatus: 'PAID', paidAt: bill.dueDate }).paidAt).toEqual(new Date(bill.dueDate));
+});
+
+test('creation requires the caller to supply currency instead of inventing USD', () => {
+  expect(CreateSubscriptionSchema.safeParse({ name: 'Plan', provider: 'Example', price: 10, billingFrequency: 'MONTHLY' }).success).toBe(false);
+  expect(CreateBillSchema.safeParse({ provider: 'Power', amount: 10, dueDate: '2030-01-01' }).success).toBe(false);
+  expect(CreateAssetSchema.safeParse({ name: 'Camera', purchasePrice: 10 }).success).toBe(false);
+});
+
+test('conversion requires explicit currencies and never coerces missing money to zero', () => {
+  const data = { provider: 'Fixture', dueDate: '2030-01-01', currency: 'KWD' };
+  for (const value of ['', ' ', null, false, [], '1e999', '0x10']) {
+    expect(CreateBillSchema.safeParse({ ...data, amount: value }).success).toBe(false);
+    expect(UpdateSubscriptionSchema.safeParse({ price: value }).success).toBe(false);
+  }
+  expect(CreateBillSchema.parse({ ...data, amount: '0' }).amount).toBe(0);
+  expect(UpdateAssetSchema.parse({ purchasePrice: null }).purchasePrice).toBeNull();
+  expect(UpdateAssetSchema.safeParse({ purchasePrice: '' }).success).toBe(false);
+  const bill = { recordType: 'BILL', data: { ...data, amount: '12.345' } };
+  expect(ConvertDocumentToRecordSchema.parse(bill)).toMatchObject({ data: { currency: 'KWD', amount: 12.345 } });
+  expect(ConvertDocumentToRecordSchema.safeParse({ ...bill, data: { ...bill.data, currency: undefined } }).success).toBe(false);
+  expect(ConvertDocumentToRecordSchema.safeParse({ recordType: 'SUBSCRIPTION', data: { name: 'Plan', provider: 'Test', price: 1 } }).success).toBe(false);
+  expect(ConvertDocumentToRecordSchema.safeParse({ recordType: 'ASSET', data: { name: 'Item', purchasePrice: 1 } }).success).toBe(false);
 });

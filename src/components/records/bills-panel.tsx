@@ -254,7 +254,7 @@ export function BillsPanel({ recordId, vaultDocuments, onChanged, onOpenConvert 
       const payload = {
         provider: provider.trim(),
         amount: Number(amount || 0),
-        currency: currency.trim().toUpperCase() || 'USD',
+        currency: currency.trim().toUpperCase(),
         dueDate,
         billingFrequency,
         paymentStatus,
@@ -556,7 +556,7 @@ export function BillsPanel({ recordId, vaultDocuments, onChanged, onOpenConvert 
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Amount *</label>
-                <Input required type="number" step="0.01" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="148.20" className="h-9 text-xs" />
+                <Input required type="number" step="any" min="0" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="148.20" className="h-9 text-xs" />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Currency</label>

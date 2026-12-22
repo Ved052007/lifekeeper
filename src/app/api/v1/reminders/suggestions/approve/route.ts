@@ -20,17 +20,20 @@ export async function POST(request: NextRequest) {
     const { suggestionId, title, category, dueDate, reminderLeadDays, priority } = parsed.data;
     const item = await approveReminderSuggestion(user.organizationId, user.id, {
       suggestionId,
+      channels: parsed.data.channels,
       title,
       category,
       dueDate,
       reminderLeadDays,
       priority,
-    });
+    }, user.timezone);
 
     return NextResponse.json({ success: true, item }, { status: 201 });
   } catch (error) {
-    console.error('POST /api/v1/reminders/suggestions/approve error:', error);
-    const message = error instanceof Error ? error.message : 'Failed to approve suggestion';
-    return NextResponse.json({ error: message }, { status: 400 });
+    if ((error instanceof Error && error.message === 'AI suggestion not found or already scheduled/dismissed') ||
+        (typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002')) {
+      return NextResponse.json({ error: 'This suggestion changed or is already scheduled. Refresh suggestions.' }, { status: 409 });
+    }
+    return NextResponse.json({ error: 'Unable to approve the reminder. Try again.' }, { status: 500 });
   }
 }

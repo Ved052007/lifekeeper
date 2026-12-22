@@ -17,7 +17,9 @@ jest.mock('@/lib/db', () => ({
       findFirst: jest.fn(),
       create: jest.fn(),
     },
+    personalBill: { create: jest.fn() },
     lifeReminder: {
+      findMany: jest.fn(),
       create: jest.fn(),
     },
   },
@@ -32,9 +34,56 @@ describe('Document conversion transaction timeout and redundant query fixes', ()
 
   beforeEach(() => {
     jest.clearAllMocks();
+    (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValue([]);
     (prisma.$transaction as jest.Mock).mockImplementation(
       async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma)
     );
+  });
+
+  test.each(['ARCHIVED', 'REJECTED', 'SUPERSEDED', 'REVIEW'])('blocks stale approval for %s', async workflowStatus => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({
+      workflowStatus, analysis: { intelligence: { reviewStatus: 'APPROVED' } },
+    });
+    const payload = ConvertDocumentToRecordSchema.parse({
+      recordType: 'BILL', createImportantDate: true,
+      data: { provider: 'Power', currency: 'USD', amount: 10, dueDate: '2027-01-01' },
+    });
+    await expect(convertApprovedDocumentToRecord('doc', 'org', 'user', payload)).rejects.toThrow('approved');
+    expect(prisma.personalBill.create).not.toHaveBeenCalled();
+  });
+
+  test.each(['CANCELLED', 'PAID', 'UPCOMING'])('avoids ineligible or existing bill deadlines for %s', async paymentStatus => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({ workflowStatus: 'APPROVED', analysis: {} });
+    const dueDate = new Date('2027-01-01');
+    (prisma.personalBill.create as jest.Mock).mockResolvedValue({
+      id: 'bill', provider: 'Power', dueDate, amount: 10, currency: 'USD', billingFrequency: 'MONTHLY',
+    });
+    (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValue([{
+      id: 'legacy', documentId: 'doc', dueDate, title: 'Pay Power', extractedMetadata: { deadlineKind: 'due_date' },
+    }]);
+    const payload = ConvertDocumentToRecordSchema.parse({
+      recordType: 'BILL', createImportantDate: true,
+      data: { provider: 'Power', paymentStatus, currency: 'USD', amount: 10, dueDate: '2027-01-01' },
+    });
+    const result = await convertApprovedDocumentToRecord('doc', 'org', 'user', payload);
+    expect(result.reminderSkipped).toBe(paymentStatus === 'UPCOMING' ? 'existing' : 'ineligible');
+    expect(result.createdImportantDate).toBeNull();
+    expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
+  });
+
+  test.each(['PAUSED', 'CANCELLED', 'EXPIRED', 'TRIAL', 'ACTIVE'])('does not schedule inactive or pre-start %s renewals', async status => {
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({ workflowStatus: 'APPROVED', analysis: {} });
+    (prisma.personalSubscription.create as jest.Mock).mockResolvedValue({
+      id: 'plan', name: 'Plan', nextPaymentDate: new Date('2030-01-01'), billingFrequency: 'MONTHLY',
+    });
+    const payload = ConvertDocumentToRecordSchema.parse({
+      recordType: 'SUBSCRIPTION', createImportantDate: true,
+      data: { name: 'Plan', provider: 'Example', status, price: 10, currency: 'EUR',
+        startDate: status === 'ACTIVE' ? '2030-02-01' : '2029-01-01', nextPaymentDate: '2030-01-01' },
+    });
+    const result = await convertApprovedDocumentToRecord('doc', 'org', 'user', payload);
+    expect(result.reminderSkipped).toBe('ineligible');
+    expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
   });
 
   afterEach(() => {

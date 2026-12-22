@@ -14,7 +14,8 @@ test('Clerk proxy enforces the canonical host and excludes deployment credential
   const fetchSpy = t.mock.method(globalThis, 'fetch', async () => new Response('ok'));
   const path = '/__clerk/npm/@clerk/clerk-js@6/dist/clerk.browser.js';
   const rejected = await proxy(new NextRequest(origin + path, { headers: { host: 'other.example.org' } }), event);
-  assert.equal(rejected?.status, 404);
+  assert.ok(rejected instanceof Response);
+  assert.equal(rejected.status, 404);
   assert.equal(fetchSpy.mock.callCount(), 0);
   const response = await proxy(new NextRequest(origin + path + '?version=6&x-vercel-protection-bypass=private', {
     headers: {
@@ -27,7 +28,8 @@ test('Clerk proxy enforces the canonical host and excludes deployment credential
       cookie: '_vercel_jwt=private; __client=fixture; unrelated=private',
     },
   }), event);
-  assert.equal(response?.status, 200);
+  assert.ok(response instanceof Response);
+  assert.equal(response.status, 200);
   assert.equal(fetchSpy.mock.callCount(), 1);
   const [url, options] = fetchSpy.mock.calls[0].arguments;
   assert.equal(String(url), 'https://frontend-api.clerk.dev' + path.slice('/__clerk'.length) + '?version=6');
@@ -38,6 +40,7 @@ test('Clerk proxy enforces the canonical host and excludes deployment credential
   const posted = await proxy(new NextRequest(origin + '/__clerk/v1/client/sign_ins', {
     method: 'POST', body: 'fixture=1', headers: { host: 'example.vercel.app' },
   }), event);
-  assert.equal(posted?.status, 200);
+  assert.ok(posted instanceof Response);
+  assert.equal(posted.status, 200);
   assert.equal(await new Response(fetchSpy.mock.calls[1].arguments[1]?.body).text(), 'fixture=1');
 });

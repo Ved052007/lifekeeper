@@ -1,6 +1,8 @@
 import {
   extractDocumentIntelligence,
 } from '@/lib/ai/intelligence/extractor';
+// Load the fixture writer with the suite. Keep the timeout on workbook creation and extraction.
+import ExcelJS from 'exceljs';
 import { fileProcessor } from '@/lib/file-processing';
 import {
   approveDocumentIntelligence,
@@ -14,6 +16,9 @@ import {
   DocumentClassificationEnum,
 } from '@/lib/ai/intelligence/types';
 import { prisma } from '@/lib/db';
+import { deadlineId } from '@/lib/reminders/deadlines';
+import { ApproveIntelligenceSchema } from '@/lib/ai/intelligence/types';
+import { buildRecordDraftFromIntelligence } from '@/lib/records/schemas';
 import { findSourceExcerpt } from '@/lib/documents/source-evidence';
 
 jest.mock('@/lib/db', () => ({
@@ -24,6 +29,7 @@ jest.mock('@/lib/db', () => ({
       update: jest.fn(),
     },
     lifeReminder: {
+      findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
     },
     lifeAsset: {
@@ -93,7 +99,7 @@ TOTAL AMOUNT DUE: $485.50 USD
       expect(result.extractionError).toBeNull();
     });
 
-    test('2. Structured fields generated with confidence scores and source citations', async () => {
+    test('2. Structured fields carry literal evidence and source citations', async () => {
       const result = await extractDocumentIntelligence(
         sampleInvoiceText,
         'Acme_Invoice_April_2025.pdf',
@@ -183,6 +189,8 @@ TOTAL AMOUNT DUE: $485.50 USD
       // Verify edited amount persisted
       expect(approvedResult.intelligence.amount.value).toBe(450.0);
       expect(approvedResult.intelligence.amount.isEdited).toBe(true);
+      expect(approvedResult.intelligence.amount).toMatchObject({ confidence: 0, sourceText: null });
+      expect(approvedResult.intelligence.currency).toMatchObject({ confidence: 0.95, sourceText: 'USD' });
       expect(approvedResult.intelligence.reviewStatus).toBe('APPROVED');
       expect(approvedResult.intelligence.reviewedBy).toBe('user-123');
 
@@ -196,7 +204,7 @@ TOTAL AMOUNT DUE: $485.50 USD
             dueDate: new Date('2025-05-12'),
             reminderDate: new Date('2025-05-05'),
             reminderLeadDays: 7,
-            title: 'Pay ACME INDUSTRIAL SUPPLIES INC.: $450.00',
+            title: 'Pay ACME INDUSTRIAL SUPPLIES INC.: USD\u00a0450.00',
             priority: 'HIGH',
             status: 'UPCOMING',
           }),
@@ -231,18 +239,22 @@ TOTAL AMOUNT DUE: $485.50 USD
       expect(prisma.document.update).not.toHaveBeenCalled();
     });
 
-    test('uses the reviewed currency and prefers renewal over expiration for a policy', async () => {
+    test('uses the reviewed currency and keeps both renewal and expiration for a policy', async () => {
       (prisma.document.findFirst as jest.Mock).mockResolvedValue({ id: 'doc', analysis: {} });
       (prisma.document.update as jest.Mock).mockResolvedValue({ id: 'doc' });
       const input = { amount: 650, currency: 'INR', issuer: 'Example', createReminder: true, createAsset: false };
       await approveDocumentIntelligence('doc', 'org', 'user', { ...input, dueDate: '2027-01-10' });
       expect(prisma.lifeReminder.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ title: 'Pay Example: ₹650.00' }),
+        data: expect.objectContaining({ title: 'Pay Example: INR\u00a0650.00' }),
       });
       await approveDocumentIntelligence('doc', 'org', 'user', {
         ...input, renewalDate: '2027-01-05', expirationDate: '2027-02-01',
       });
+      expect(prisma.lifeReminder.create).toHaveBeenCalledTimes(3);
       expect(prisma.lifeReminder.create).toHaveBeenLastCalledWith({
+        data: expect.objectContaining({ dueDate: new Date('2027-02-01'), reminderDate: new Date('2027-01-25') }),
+      });
+      expect(prisma.lifeReminder.create).toHaveBeenNthCalledWith(2, {
         data: expect.objectContaining({ dueDate: new Date('2027-01-05'), reminderDate: new Date('2026-12-29') }),
       });
     });
@@ -314,6 +326,74 @@ TOTAL AMOUNT DUE: $485.50 USD
     });
   });
 
+  test('distinguishes unknown, zero, fractional and mixed amounts without a currency default', async () => {
+    const parse = (text: string) => extractDocumentIntelligence('Invoice for membership\n' + text, 'fixture.txt', 'text/plain');
+    const empty = await parse('No total available');
+    expect(empty.currency.value).toBeNull();
+    expect(empty.summary).not.toMatch(/0\.00|USD/);
+    const doc = { id: 'doc', name: 'Receipt' };
+    expect(buildRecordDraftFromIntelligence(doc, empty, 'BILL')).toMatchObject({ amount: '', currency: '' });
+    expect((await parse('Item A USD 96.00\nItem B USD 4.00')).amount.value).toBeNull();
+    const zero = await parse('Service USD 25.00\nTotal due: USD 0.00');
+    expect(zero.amount.value).toBe(0);
+    expect(buildRecordDraftFromIntelligence(doc, zero, 'ASSET')).toMatchObject({ purchasePrice: 0, currency: 'USD' });
+    const kwd = await parse('Amount due: KWD 12.345');
+    expect(kwd.amount).toMatchObject({ value: 12.345, sourceText: 'Amount due: KWD 12.345' });
+    expect(kwd.summary).toMatch(/KWD\s12\.345/);
+    const mixed = await parse('Amount due: INR 100.00\nDiscount USD 12.00');
+    expect(mixed.currency.value).toBeNull();
+    expect(mixed.amount.value).toBeNull();
+    expect((await parse('Total USD 20.00\nAmount due USD 5.00')).amount.value).toBeNull();
+    expect((await parse('Total USD 20.00\nBalance due USD 20')).amount.value).toBe(20);
+    expect((await parse('Price: $12.3456')).amount.value).toBeNull();
+    expect((await parse('Total tax: USD 3.00')).amount.value).toBeNull();
+  });
+
+  test('rejects impossible and ambiguous approval dates and requires currency before writes', async () => {
+    const result = await extractDocumentIntelligence('Invoice\nDue date: 04/05/2031\nRenewal date: 2031-02-29', 'a.txt', 'text/plain');
+    expect(result.dueDate.value).toBeNull();
+    expect(result.renewalDate.value).toBeNull();
+    for (const value of ['2031-02-29', '04/05/2031', '2031-01-01junk']) {
+      expect(ApproveIntelligenceSchema.safeParse({ dueDate: value }).success).toBe(false);
+    }
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({ id: 'doc', analysis: {} });
+    await expect(approveDocumentIntelligence('doc', 'org', 'user', {
+      amount: 5, currency: null, dueDate: '2031-03-01', createReminder: true, createAsset: true,
+    })).rejects.toThrow(/currency/);
+    expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
+    expect(prisma.document.update).not.toHaveBeenCalled();
+  });
+
+  test('a failed vision request never stores provider error text on the document', async () => {
+    const old = process.env.GEMINI_API_KEY;
+    const originalFetch = global.fetch;
+    try {
+      process.env.GEMINI_API_KEY = 'synthetic';
+      global.fetch = jest.fn().mockRejectedValue(new Error('PRIVATE_FIXTURE_PAYLOAD'));
+      const result = await extractDocumentIntelligence('', 'scan.png', 'image/png', { imageBuffer: Buffer.from('fixture') });
+      expect(global.fetch).toHaveBeenCalled();
+      expect(result.extractionStatus).toBe('FAILED');
+      expect(result.extractionError).not.toContain('PRIVATE_FIXTURE_PAYLOAD');
+    } finally {
+      global.fetch = originalFetch;
+      if (old === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = old;
+    }
+  });
+
+  test('reuses assistant deadline identities and keeps independent same-day deadlines', async () => {
+    const day = '2031-05-01';
+    const key = (kind: string) => deadlineId('org', 'doc', kind, day);
+    (prisma.document.findFirst as jest.Mock).mockResolvedValue({ id: 'doc', analysis: {} });
+    (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValueOnce([{ id: key('due_date') }]);
+    (prisma.lifeReminder.create as jest.Mock).mockImplementation(({ data }) => Promise.resolve(data));
+    const result = await approveDocumentIntelligence('doc', 'org', 'user', {
+      dueDate: day, renewalDate: day, expirationDate: day, createReminder: true, createAsset: false,
+    });
+    expect(result.createdReminders.map(row => row.id)).toEqual([key('renewal_date'), key('expiration_date')]);
+    expect(result.createdReminder?.id).toBe(key('renewal_date'));
+  });
+
   describe('Failure Handling & Integrity Guards', () => {
     test('handles empty or unreadable documents gracefully without fake data', async () => {
       const unreadableResult = await extractDocumentIntelligence('', 'empty.pdf', 'application/pdf');
@@ -337,7 +417,8 @@ TOTAL AMOUNT DUE: $485.50 USD
 
       expect(imageResult.classification.value).toBe('RECEIPT');
       expect(imageResult.amount.value).toBe(24.5);
-      expect(imageResult.currency.value).toBe('USD');
+      expect(imageResult.currency.value).toBeNull(); // $ alone also appears on CAD, AUD and other receipts.
+      expect(imageResult.summary).not.toContain('USD');
       expect(imageResult.documentDate.value).toBe('2025-06-01');
       expect(imageResult.extractionStatus).toBe('SUCCESS');
     });
@@ -383,7 +464,6 @@ TOTAL AMOUNT DUE: $485.50 USD
     });
 
     test('fileProcessor extracts structured text from real Excel (.xlsx) spreadsheets', async () => {
-      const ExcelJS = (await import('exceljs')).default;
       const workbook = new ExcelJS.Workbook();
       const sheet = workbook.addWorksheet('Bills');
       sheet.addRow(['Vendor', 'Amount', 'Due Date']);
@@ -477,4 +557,54 @@ test('a second approval saves corrections and preserves the existing links witho
   });
   expect(prisma.lifeReminder.create).not.toHaveBeenCalled();
   expect(prisma.lifeAsset.create).not.toHaveBeenCalled();
+});
+
+describe('document extraction provider budget', () => {
+  const oldKey = process.env.GEMINI_API_KEY;
+  beforeEach(() => { process.env.GEMINI_API_KEY = 'fixture-key'; });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    if (oldKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = oldKey;
+  });
+
+  const extract = (signal?: AbortSignal, timeoutMs = 1000) =>
+    extractDocumentIntelligence('Invoice total: USD 20.00', 'fixture.txt', 'text/plain', { signal, timeoutMs });
+
+  test.each([401, 403, 429, 503])('does not resend documents on HTTP %i', async status => {
+    const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('private', { status }));
+    const result = await extract();
+    expect(result.modelUsed).toBe('heuristic-fallback');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, options] = fetcher.mock.calls[0];
+    expect(String(url)).not.toContain('fixture-key');
+    expect(options).toMatchObject({ redirect: 'error', headers: { 'x-goog-api-key': 'fixture-key' } });
+    expect(JSON.stringify(result)).not.toContain('private');
+  });
+
+  test('model fallback shares one timeout and stops on expiry', async () => {
+    const fetcher = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockImplementation((_url, init) => new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        signal.throwIfAborted();
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+    await expect(extract(undefined, 50)).resolves.toMatchObject({ modelUsed: 'heuristic-fallback' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1][1]?.signal).toBe(fetcher.mock.calls[0][1]?.signal);
+    expect(fetcher.mock.calls[1][1]?.signal?.aborted).toBe(true);
+  });
+
+  test('caller cancellation interrupts extraction without returning a substitute result', async () => {
+    const controller = new AbortController();
+    const fetcher = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      controller.abort();
+      init!.signal!.throwIfAborted();
+      return new Response(null, { status: 404 });
+    });
+    await expect(extract(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(extract(controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 });

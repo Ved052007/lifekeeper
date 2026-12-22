@@ -11,6 +11,7 @@ export function reminderDate(message: string, timeZone?: string | null, now = ne
     const parsed = new Date(day);
     if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== day) return null;
     if (value.length === 10) return parsed.toISOString();
+    if (!/T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(value)) return null;
     const instant = new Date(value);
     return Number.isNaN(instant.getTime()) ? null : instant.toISOString();
   }

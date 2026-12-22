@@ -1,6 +1,7 @@
 'use client';
 
-import { useQueryClient } from '@tanstack/react-query';
+import { deadlineLabel } from '@/lib/reminders/calendar';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { invalidateRecordProjections } from '@/lib/queries/record-projections';
 
 import * as React from 'react';
@@ -31,6 +32,7 @@ import {
   PRIORITY_BADGE_STYLE,
   STATUS_BADGE_STYLE,
   formatUrgencyText,
+  isClosedReminder,
 } from './types';
 import { CreateEditReminderDialog } from './create-edit-reminder-dialog';
 import { SnoozeReminderDialog } from './snooze-reminder-dialog';
@@ -51,7 +53,7 @@ export function RemindersDashboard({
   onRefreshSummary,
 }: RemindersDashboardProps) {
   const cache = useQueryClient();
-  const { isLoaded: isAuthLoaded, userId } = useAuth();
+  const { isLoaded: isAuthLoaded, userId, orgId } = useAuth();
   // View states
   const [viewMode, setViewMode] = React.useState<TimelineViewMode>('upcoming');
   const [emailAvailable, setEmailAvailable] = React.useState(false);
@@ -64,10 +66,11 @@ export function RemindersDashboard({
   const [search, setSearch] = React.useState('');
   const [categoryFilter, setCategoryFilter] = React.useState('ALL');
   const [priorityFilter, setPriorityFilter] = React.useState('ALL');
-  const [sortBy, setSortBy] = React.useState('dueDate');
-  const [sortOrder, setSortOrder] = React.useState<'asc' | 'desc'>('asc');
   const [page, setPage] = React.useState(1);
   const [total, setTotal] = React.useState(0);
+  const [timeZone, setTimeZone] = React.useState<string | null>(null);
+  const pending = React.useRef<AbortController | null>(null);
+  const cancelLoad = React.useCallback(() => pending.current?.abort(), []);
   const [totalPages, setTotalPages] = React.useState(1);
 
   // Stats
@@ -109,21 +112,24 @@ export function RemindersDashboard({
   const [deleteTarget, setDeleteTarget] = React.useState<ReminderItem | null>(null);
   const [dismissTarget, setDismissTarget] = React.useState<ReminderItem | null>(null);
 
-  // AI suggestions badge count
-  const [suggestionCount, setSuggestionCount] = React.useState(0);
 
   // Debounce search
   React.useEffect(() => {
+    if (search === searchInput) return;
     const t = setTimeout(() => {
       setSearch(searchInput);
       setPage(1);
     }, 300);
     return () => clearTimeout(t);
-  }, [searchInput]);
+  }, [searchInput, search]);
 
   // Load reminders
   const fetchReminders = React.useCallback(async () => {
     if (!isAuthLoaded) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const { signal } = controller;
     if (!userId) {
       setItems([]);
       setTotal(0);
@@ -132,18 +138,21 @@ export function RemindersDashboard({
       return;
     }
     try {
+      setLoading(true);
+      setError(null);
       const qs = new URLSearchParams({
         page: String(page),
         limit: '50',
         view: viewMode === 'timeline' || viewMode === 'calendar' ? 'all' : viewMode,
-        sortBy,
-        sortOrder,
+        sortBy: 'dueDate',
+        sortOrder: 'asc',
         ...(search ? { search } : {}),
         ...(categoryFilter !== 'ALL' ? { category: categoryFilter } : {}),
         ...(priorityFilter !== 'ALL' ? { priority: priorityFilter } : {}),
       });
 
-      const res = await fetch(`/api/v1/reminders?${qs.toString()}`);
+      const res = await fetch(`/api/v1/reminders?${qs.toString()}`, { signal });
+      if (signal.aborted) return;
       if (!res.ok) {
         if (res.status === 401) {
           setItems([]);
@@ -153,6 +162,12 @@ export function RemindersDashboard({
       }
 
       const data = await res.json();
+      if (signal.aborted) return;
+      if (data.pagination?.totalPages && page > data.pagination.totalPages) {
+        setPage(data.pagination.totalPages);
+        return;
+      }
+      setTimeZone(data.timeZone ?? null);
       setEmailAvailable(data.emailAvailable === true);
       setItems(data.items || []);
       setTotal(data.pagination?.total || 0);
@@ -161,28 +176,30 @@ export function RemindersDashboard({
         setCounts(data.counts);
       }
     } catch (err) {
+      if (signal.aborted) return;
+      setItems([]);
+      setTotalPages(1);
       setError(err instanceof Error ? err.message : 'Failed to fetch reminders');
     } finally {
-      setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
-  }, [isAuthLoaded, userId, page, viewMode, sortBy, sortOrder, search, categoryFilter, priorityFilter]);
+  }, [isAuthLoaded, userId, page, viewMode, search, categoryFilter, priorityFilter]);
 
-  // Load AI suggestions count
-  const checkSuggestionsCount = React.useCallback(async () => {
-    if (!isAuthLoaded || !userId) {
-      setSuggestionCount(0);
-      return;
-    }
-    try {
-      const res = await fetch('/api/v1/reminders/suggestions');
-      if (res.ok) {
-        const data = await res.json();
-        setSuggestionCount(data.count || 0);
-      }
-    } catch {
-      // Ignore background badge error
-    }
-  }, [isAuthLoaded, userId]);
+  // A change of reminder page does not change the suggestion inventory.
+  const suggestionQuery = useQuery({
+    queryKey: ['reminder-suggestion-count', userId, orgId],
+    enabled: Boolean(isAuthLoaded && userId),
+    gcTime: 0,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const res = await fetch('/api/v1/reminders/suggestions', { signal });
+      if (!res.ok) throw new Error('Suggestion lookup unavailable');
+      const data = await res.json();
+      if (!Number.isInteger(data.count) || data.count < 0) throw new Error('Invalid suggestion count');
+      return data.count as number;
+    },
+  });
+  const suggestionCount = suggestionQuery.isError ? null : suggestionQuery.data ?? 0;
 
   React.useEffect(() => {
     if (!isAuthLoaded) return;
@@ -194,24 +211,22 @@ export function RemindersDashboard({
         setItems([]);
         setTotal(0);
         setTotalPages(1);
-        setSuggestionCount(0);
         setLoading(false);
         return;
       }
       await fetchReminders();
-      if (!cancelled) {
-        await checkSuggestionsCount();
-      }
     };
     void run();
     return () => {
       cancelled = true;
+      cancelLoad();
     };
-  }, [isAuthLoaded, userId, fetchReminders, checkSuggestionsCount]);
+  }, [isAuthLoaded, userId, fetchReminders, cancelLoad]);
+
 
   const handleRefreshAll = () => {
     void fetchReminders();
-    void checkSuggestionsCount();
+    void suggestionQuery.refetch();
     onRefreshSummary();
     void invalidateRecordProjections(cache);
   };
@@ -279,7 +294,12 @@ export function RemindersDashboard({
 
         {/* Header Action Buttons */}
         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
-          {suggestionCount > 0 && (
+          {suggestionCount === null && (
+            <Button variant="outline" size="sm" onClick={() => void suggestionQuery.refetch()}>
+              Suggestions unavailable · Retry
+            </Button>
+          )}
+          {suggestionCount !== null && suggestionCount > 0 && (
             <Button
               type="button"
               variant="outline"
@@ -464,9 +484,21 @@ export function RemindersDashboard({
         </div>
       </div>
 
+      {totalPages > 1 && (
+        <nav aria-label="Reminder pages" className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <Button variant="outline" size="sm" disabled={loading || page <= 1}
+            onClick={() => setPage(page - 1)}>Previous page</Button>
+          <span role="status">{loading ? 'Loading reminders…' :
+            `Showing ${(page - 1) * 50 + 1}–${(page - 1) * 50 + items.length} of ${total} reminders`}</span>
+          <Button variant="outline" size="sm" disabled={loading || page >= totalPages}
+            onClick={() => setPage(page + 1)}>Next page</Button>
+        </nav>
+      )}
+
       {/* Main Content Area */}
       {viewMode === 'calendar' ? (
         <CalendarView
+          timeZone={timeZone}
           items={items}
           onSelectReminder={(r) => setSelectedReminder(r)}
           onCreateOnDate={createReminderOn}
@@ -475,6 +507,7 @@ export function RemindersDashboard({
         />
       ) : viewMode === 'timeline' ? (
         <TimelineView
+          timeZone={timeZone}
           items={items}
           onSelectReminder={(r) => setSelectedReminder(r)}
           onComplete={handleComplete}
@@ -512,7 +545,8 @@ export function RemindersDashboard({
                 const prioStyle = PRIORITY_BADGE_STYLE[item.priority] || PRIORITY_BADGE_STYLE.MEDIUM;
                 const statusStyle = STATUS_BADGE_STYLE[item.status] || STATUS_BADGE_STYLE.UPCOMING;
 
-                const formattedDate = new Date(item.dueDate).toLocaleDateString('en-US', {
+                const formattedDate = deadlineLabel(new Date(item.dueDate), timeZone).toLocaleDateString('en-US', {
+                  timeZone: 'UTC',
                   weekday: 'short',
                   month: 'short',
                   day: 'numeric',
@@ -586,7 +620,7 @@ export function RemindersDashboard({
 
                     {/* Quick Action Buttons */}
                     <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-                      {item.status !== 'COMPLETED' && (
+                      {!isClosedReminder(item) && (
                         <>
                           <Button
                             type="button"
@@ -610,7 +644,7 @@ export function RemindersDashboard({
                         </>
                       )}
 
-                      {item.status === 'COMPLETED' && (
+                      {isClosedReminder(item) && (
                         <Button
                           type="button"
                           variant="outline"
@@ -643,6 +677,7 @@ export function RemindersDashboard({
 
       {/* Dialogs & Slide-overs */}
       <CreateEditReminderDialog
+        timeZone={timeZone}
         open={createOpen}
         onOpenChange={setCreateOpen}
         reminder={editingReminder}
@@ -672,6 +707,7 @@ export function RemindersDashboard({
       />
 
       <ReminderDetailDrawer
+        timeZone={timeZone}
         open={Boolean(selectedReminder)}
         onOpenChange={(op) => !op && closeDetails()}
         reminder={selectedReminder}

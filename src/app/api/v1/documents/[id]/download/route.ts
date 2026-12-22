@@ -123,8 +123,8 @@ export async function GET(
           content: true,
         },
       })
-    } catch (dbError) {
-      console.error('Database query failed during document download:', dbError)
+    } catch {
+      console.error('Database query failed during document download')
       return NextResponse.json(
         { error: 'Unable to retrieve document' },
         { status: 500 }
@@ -199,8 +199,8 @@ export async function GET(
       const result = await downloadFileWithFallback(document.filePath, document.organizationId)
       fileData = result.data
       downloadError = result.error
-    } catch (storageError) {
-      console.error('Storage download threw exception:', storageError)
+    } catch {
+      console.error('Storage download threw exception')
       return NextResponse.json(
         { error: 'Storage system error' },
         { status: 500 }
@@ -225,7 +225,7 @@ export async function GET(
         return NextResponse.json({ error: 'Document storage unavailable' }, { status: 503 })
       }
 
-      console.error('Storage download failed for document:', documentId)
+      console.error('Document storage download failed')
       return NextResponse.json(
         { error: 'Failed to download file' },
         { status: 404 }
@@ -256,8 +256,8 @@ export async function GET(
       if (!arrayBuffer || arrayBuffer.byteLength === 0) {
         throw new Error('Array buffer is empty or null')
       }
-    } catch (bufferError) {
-      console.error('Failed to convert file to array buffer:', bufferError)
+    } catch {
+      console.error('Failed to convert file to array buffer')
       return NextResponse.json(
         { error: 'File processing error' },
         { status: 500 }
@@ -273,8 +273,8 @@ export async function GET(
         'X-Content-Type-Options': 'nosniff',
       },
     })
-  } catch (error) {
-    console.error('Document download error:', error)
+  } catch {
+    console.error('Document download error')
     return NextResponse.json(
       { error: 'Internal server error' },
       { status: 500 }

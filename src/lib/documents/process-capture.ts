@@ -21,7 +21,7 @@ export async function processCapturedDocument(runId: string, organizationId: str
     const bytes = Buffer.from(await file.data.arrayBuffer());
     const sourceHash = captureHash(bytes);
     if (run.sourceHash && run.sourceHash !== sourceHash) {
-      return processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
+      return await processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
         const current = await tx.documentCapture.findFirst({ where: { id: runId, organizationId, state: 'RUNNING', leaseToken: run.leaseToken } });
         if (!current) return { status: 'skipped' };
         await failCapture(tx, current, 'The stored original changed. Upload a fresh copy.');
@@ -48,7 +48,7 @@ export async function processCapturedDocument(runId: string, organizationId: str
       id: `page-${page}`, title: `Page ${page}`, content: text.slice(start, end),
     })) : text ? [{ id: 'document-text', title: 'Document text', content: text }] : [];
 
-    return processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
+    return await processingTransaction(prisma, async (tx: Prisma.TransactionClient) => {
       const current = await tx.documentCapture.findFirst({ where: { id: runId, organizationId, state: 'RUNNING', leaseToken: run.leaseToken } });
       if (!current) return { status: 'skipped' };
       const latest = await tx.document.findFirst({ where: scope });
@@ -77,7 +77,6 @@ export async function processCapturedDocument(runId: string, organizationId: str
       return { status: success ? 'ready' : 'unreadable' };
     });
   } catch {
-    await deferCapture(run);
-    return { status: 'retry-scheduled' };
+    return { status: await deferCapture(run) ? 'retry-scheduled' : 'skipped' };
   }
 }

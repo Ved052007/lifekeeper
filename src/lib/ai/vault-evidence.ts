@@ -46,6 +46,18 @@ function hasIdentifier(text: string, identifier: string): boolean {
     ?.some(value => value === identifier) ?? false
 }
 
+// For a packet of documents, a reference on one sheet cannot substantiate a
+// field on another. Keep original offsets and only narrow when page data exists.
+export function identifierPages(source: EvidenceSource, identifiers: string[]) {
+  if (!identifiers.length || source.pages.length < 2) return null
+  const matches = source.pages.filter(page => {
+    const text = source.text.slice(page.start, page.end)
+    return identifiers.some(id => hasIdentifier(text, id))
+  })
+  if (matches.length) return matches
+  return identifiers.some(id => hasIdentifier(source.title, id)) ? null : []
+}
+
 export function textDigest(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
@@ -78,6 +90,7 @@ export function rankEvidence(question: string, sources: EvidenceSource[]): Evide
     const titleTokens = new Set(lookupTokens(source.title))
     const identifiersInSource = identifiers.filter(value => hasIdentifier(source.title, value) || hasIdentifier(source.text, value))
     if (identifiers.length && !identifiersInSource.length) continue
+    const allowedPages = identifierPages(source, identifiersInSource)
     // A decimal or abbreviation stays with the sentence unless followed by whitespace.
     const passages = source.text.matchAll(/[^\r\n]+?(?:[.!?。！？](?=\s|$)|(?=\r|\n|$))/gu)
     for (const passage of passages) {
@@ -91,7 +104,8 @@ export function rankEvidence(question: string, sources: EvidenceSource[]): Evide
         const matches = terms.filter(term => words.has(term))
         const exact = identifiersInSource.some(value => hasIdentifier(quote, value))
         // Title and document identifiers constrain retrieval. The quote itself must answer a topic.
-        if (terms.length ? matches.length > 0 && terms.every(term => words.has(term) || titleTokens.has(term)) : exact) {
+        const onPage = !allowedPages || allowedPages.some(page => start >= page.start && end <= page.end)
+        if (onPage && (terms.length ? matches.length > 0 && terms.every(term => words.has(term) || titleTokens.has(term)) : exact)) {
           const points = matches.reduce((sum, term) => sum + (titleTokens.has(term) ? 1 : 3), 0)
           ranked.push({ source, start, end, score: points + (exact ? 2 : 0) })
         }

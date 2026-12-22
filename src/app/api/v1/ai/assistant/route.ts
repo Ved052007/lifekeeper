@@ -25,32 +25,57 @@ const AssistantChatSchema = z.object({
       z.object({
         role: z.enum(['user', 'assistant']),
         content: z.string().min(1).max(10000),
-      }).passthrough()
+      })
     )
     .min(1)
-    .max(50),
+    .max(50).refine(items => items.at(-1)?.role === 'user' && Boolean(items.at(-1)?.content.trim())),
+  documentId: z.string().trim().min(1).max(128).optional(),
   conversationId: z.string().max(128).nullable().optional(),
-  model: z.string().max(100).nullable().optional(),
-  temperature: z.number().min(0).max(1.5).nullable().optional(),
-}).passthrough();
+});
 
 export async function POST(request: NextRequest) {
+  const requestId = randomUUID();
+  const response = await handleAssistant(request, requestId);
+  response.headers.set('X-Request-Id', requestId);
+  response.headers.set('Cache-Control', 'private, no-store');
+  return response;
+}
+
+// Prisma reads can outlive the request. Stop waiting promptly and keep the
+// write path behind an abort check. Do not race an in-flight commit.
+async function interruptible<T>(signal: AbortSignal, read: () => PromiseLike<T>): Promise<T> {
+  signal.throwIfAborted();
+  let stop: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+  });
   try {
-    const { userId } = await auth();
+    return await Promise.race([read(), interrupted]);
+  } finally {
+    signal.removeEventListener('abort', stop!);
+  }
+}
+
+async function handleAssistant(request: NextRequest, requestId: string) {
+  try {
+    const started = performance.now();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
+    const { userId } = await interruptible(signal, () => auth());
     if (!userId) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
-    const user = await db.user.findUnique({
+    const user = await interruptible(signal, () => db.user.findUnique({
       where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: { id: true, organizationId: true, role: true, timezone: true, deletedAt: true, organization: { select: { deletedAt: true, planType: true } } },
-    });
+    }));
 
     if (!user || user.deletedAt || user.organization.deletedAt) {
       return NextResponse.json({ success: false, error: 'User account not found' }, { status: 403 });
     }
 
-    const rateLimit = await checkRateLimit(request, rateLimitConfigs.ai, 'ai-assistant', user.id);
+    const rateLimit = await interruptible(signal, () => checkRateLimit(request, rateLimitConfigs.ai, 'ai-assistant', user.id));
     if (!rateLimit.success) {
       return NextResponse.json(
         { success: false, error: 'Rate limit exceeded. Please wait a moment.' },
@@ -58,10 +83,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await readBoundedJson(request, 3 * 1024 * 1024);
+    const body = await interruptible(signal, () => readBoundedJson(request, 3 * 1024 * 1024, signal));
+    signal.throwIfAborted();
     const context = {
       organizationId: user.organizationId,
       userId: user.id,
+      timeZone: user.timezone,
       role: user.role,
     };
 
@@ -96,32 +123,29 @@ export async function POST(request: NextRequest) {
       return reply({ success: false, error: 'Invalid chat message payload.' }, 400);
     }
 
-    const usageError = await guardUsage(user.organizationId, UsageType.AI_QUERY, 1, {
+    const usageError = await interruptible(signal, () => guardUsage(user.organizationId, UsageType.AI_QUERY, 1, {
       fallbackPlanType: user.organization?.planType,
-    });
+    }));
     if (usageError) return usageError;
 
-    const { messages: rawMessages, conversationId, model, temperature } = parsedChat.data;
-    const messages = rawMessages as Array<{
-      role: 'user' | 'assistant' | 'system';
-      content: string;
-    }>;
-
-    const orchestratorResult = await LifeAssistantOrchestrator.process({
-      messages,
-      timeZone: user.timezone,
-      context,
-      model: model || undefined,
-      temperature: temperature ?? undefined,
-    });
+    const { messages, conversationId, documentId } = parsedChat.data;
+    const where = conversationId ? { id: conversationId, organizationId: user.organizationId, userId: user.id } : null;
+    const existing = where ? await interruptible(signal, () =>
+      db.conversation.findFirst({ where, select: { messages: true, revision: true } })) : null;
+    if (where && !existing) return reply({ success: false, error: 'Conversation unavailable.' }, 404);
+    const orchestratorResult = await interruptible(signal, () => LifeAssistantOrchestrator.process({
+      messages: messages.slice(-10), timeZone: user.timezone, context, signal, documentId,
+    }));
+    signal.throwIfAborted();
 
     // Track AI query usage (1 query per turn)
     await UsageTrackingService.trackAIQueryUsage(
       user.organizationId,
       1,
-      { source: 'life_assistant_query' }
+      { source: 'life_assistant_query', model: orchestratorResult.modelUsed, ...orchestratorResult.usage }
     );
 
+    signal.throwIfAborted();
     const assistantMsg: AssistantMessage = {
       id: `msg_${randomUUID()}`,
       role: 'assistant',
@@ -131,30 +155,41 @@ export async function POST(request: NextRequest) {
       linkedRecords: orchestratorResult.linkedRecords,
       toolActivities: orchestratorResult.toolActivities,
       pendingConfirmation: orchestratorResult.pendingConfirmation,
+      ...(documentId ? { documentId } : {}),
     };
 
-    // Save to conversation if conversationId is provided or create new one
-    const targetConversationId = conversationId;
+    // A stale tab must not replace another turn or report an unsaved turn as saved.
+    let saved = false;
+    let targetConversationId = conversationId;
+    const turn = [messages[messages.length - 1], assistantMsg];
     try {
-      if (conversationId) {
-        const existing = await db.conversation.findFirst({
-          where: { id: conversationId, organizationId: user.organizationId, userId: user.id },
-        });
-        if (existing?.userId === user.id) {
-          const currentMsgs = Array.isArray(existing.messages) ? (existing.messages as unknown as AssistantMessage[]) : [];
-          await db.conversation.updateMany({
-            where: { id: conversationId, organizationId: user.organizationId, userId: user.id, revision: existing.revision },
-            data: {
-              messages: [...currentMsgs, messages[messages.length - 1], assistantMsg] as unknown as object,
-              revision: { increment: 1 },
-            },
+      if (where) {
+        if (existing && Array.isArray(existing.messages)) {
+          const updated = await db.conversation.updateMany({
+            where: { ...where, revision: existing.revision },
+            data: { messages: [...existing.messages, ...turn] as object[], revision: { increment: 1 } },
           });
+          saved = updated.count === 1;
         }
+      } else {
+        const created = await db.conversation.create({
+          data: { organizationId: user.organizationId, userId: user.id,
+            title: messages.at(-1)!.content.trim().slice(0, 60), messages: turn as object[] },
+          select: { id: true },
+        });
+        targetConversationId = created.id;
+        saved = true;
       }
     } catch {
-      console.warn('Failed to auto-save assistant conversation');
+      saved = false;
     }
 
+    // Include failed conditional updates as well as exceptions. Never log prompts or source identifiers.
+    const failedTools = orchestratorResult.toolActivities.filter(item => item.status === 'failed').map(item => item.toolName);
+    const elapsedMs = Math.round(performance.now() - started);
+    if (!saved || failedTools.length || elapsedMs >= 5000) {
+      console.warn('assistant.turn', { requestId, saved, failedTools, elapsedMs, citationCount: assistantMsg.citations?.length ?? 0 });
+    }
     return reply({
       success: true,
       message: assistantMsg,
@@ -163,15 +198,21 @@ export async function POST(request: NextRequest) {
       toolActivities: orchestratorResult.toolActivities,
       pendingConfirmation: orchestratorResult.pendingConfirmation,
       conversationId: targetConversationId,
+      saved,
     });
   } catch (error: unknown) {
+    // AbortSignal can throw a DOMException created in another realm.
+    if (request.signal.aborted || (error && typeof error === 'object' && 'name' in error &&
+      (error.name === 'TimeoutError' || error.name === 'AbortError'))) {
+      return reply({ success: false, error: 'The assistant request was interrupted. Please retry.' }, 504);
+    }
     if (error instanceof AssistantIntentError || error instanceof RequestBodyError) {
       return reply({ success: false, error: error.message }, error.status);
     }
     if (['P2025', 'P2034'].includes((error as { code?: string })?.code ?? '')) {
       return reply({ success: false, error: 'The record changed. Review the current action and try again.' }, 409);
     }
-    console.error('Life Assistant request failed');
+    console.error('assistant.request.failed', { requestId });
     return reply({ success: false, error: 'Unable to process assistant request right now.' }, 500);
   }
 }

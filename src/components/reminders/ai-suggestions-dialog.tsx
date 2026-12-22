@@ -118,7 +118,7 @@ function AISuggestionsContent({
         visibleSuggestions.map((sug) => {
           const catConfig = CATEGORY_BADGE_STYLE[sug.category] || CATEGORY_BADGE_STYLE.CUSTOM;
           const formattedDate = new Date(sug.dueDate).toLocaleDateString('en-US', {
-            month: 'short',
+            timeZone: 'UTC', month: 'short',
             day: 'numeric',
             year: 'numeric',
           });
@@ -156,9 +156,6 @@ function AISuggestionsContent({
               <div className="p-2 rounded bg-card border border-border/60 text-[11px] text-muted-foreground flex items-start gap-1.5">
                 <Sparkles className="size-3.5 text-forest shrink-0 mt-0.5" />
                 <span>{sug.reason}</span>
-                <span className="ml-auto font-mono text-[10px] text-forest shrink-0">
-                  {(sug.confidence * 100).toFixed(0)}% confidence
-                </span>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-1">
@@ -170,7 +167,7 @@ function AISuggestionsContent({
                   className="h-8 px-2.5 text-xs text-muted-foreground hover:text-foreground"
                 >
                   <X className="size-3.5 mr-1" />
-                  Dismiss
+                  Hide for now
                 </Button>
                 <Button
                   type="button"

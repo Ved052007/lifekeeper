@@ -44,13 +44,15 @@ import { MoveDocumentDialog } from './vault-folder-dialogs'
 import { FolderOption } from './vault-upload-dialog'
 import { VaultDocumentReview } from './vault-document-review'
 import { getCategoryMeta } from '@/lib/documents/categories'
+import type { EvidenceSpan } from '@/lib/ai/vault-evidence'
 
 interface VaultDocumentDetailProps {
   documentId: string
   initialDocument?: any
+  passage?: EvidenceSpan | null
 }
 
-export function VaultDocumentDetail({ documentId, initialDocument = null }: VaultDocumentDetailProps) {
+export function VaultDocumentDetail({ documentId, initialDocument = null, passage }: VaultDocumentDetailProps) {
   const router = useRouter()
   const [document, setDocument] = useState<any>(initialDocument)
   const [folders, setFolders] = useState<FolderOption[]>([])
@@ -74,7 +76,13 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
   // Interactive inline tag adding & viewer controls
   const [newTagInput, setNewTagInput] = useState('')
   const [isAddingTag, setIsAddingTag] = useState(false)
-  const [viewTab, setViewTab] = useState<'review' | 'preview' | 'sheet'>('review')
+  const [viewTab, setViewTab] = useState<'review' | 'preview' | 'sheet'>(
+    passage?.page && initialDocument?.mimeType === 'application/pdf' ? 'preview' : 'review'
+  )
+  const passageRef = React.useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (passage !== undefined) passageRef.current?.focus()
+  }, [passage, isLoading])
   const [previewZoom, setPreviewZoom] = useState(1.0)
   const [previewError, setPreviewError] = useState(false)
   const [copiedText, setCopiedText] = useState(false)
@@ -94,11 +102,9 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
     try {
       const res = await fetch(`/api/v1/documents/${documentId}`)
       if (!res.ok) {
-        const errorText = await res.text().catch(() => '')
-        console.error('loadDocument failed:', res.status, errorText)
         if (res.status === 404) throw new Error('Document not found or has been removed')
         if (res.status === 401) throw new Error('You must be signed in to view this document')
-        throw new Error(`Failed to load document (${res.status}): ${errorText}`)
+        throw new Error(`Failed to load document (${res.status})`)
       }
 
       const data = await res.json()
@@ -106,7 +112,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
       hasLoadedDocRef.current = Boolean(loaded)
       setDocument(loaded)
     } catch (err: any) {
-      console.error('Error loading document:', err)
+      console.error('Document detail request failed')
       if (!hasLoadedDocRef.current) {
         setError(err.message || 'Unable to load document details')
       }
@@ -124,10 +130,9 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
         .then(async (res) => {
           if (!active) return
           if (!res.ok) {
-            const errorText = await res.text().catch(() => '')
             if (res.status === 404) throw new Error('Document not found or has been removed')
             if (res.status === 401) throw new Error('You must be signed in to view this document')
-            throw new Error(`Failed to load document (${res.status}): ${errorText}`)
+            throw new Error(`Failed to load document (${res.status})`)
           }
           const data = await res.json()
           if (!active) return
@@ -138,7 +143,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
         })
         .catch((err: any) => {
           if (!active) return
-          console.error('Error loading document:', err)
+          console.error('Document detail request failed')
           if (!hasLoadedDocRef.current) {
             setError(err.message || 'Unable to load document details')
           }
@@ -287,6 +292,9 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
   const category = getCategoryMeta(document.documentType, document.tags)
   const isArchived = document.workflowStatus === 'ARCHIVED' || !!document.deletedAt
   const downloadUrl = `/api/v1/documents/${document.id}/download`
+  const current = passage && !isArchived && document.workflowStatus !== 'REJECTED' &&
+    document.updatedAt === initialDocument?.updatedAt && document.id === passage.documentId &&
+    document.extractedText?.slice(passage.start, passage.end) === passage.quote ? passage : null
   const isPdf = document.mimeType?.includes('pdf') || document.name?.toLowerCase().endsWith('.pdf')
   const isImage =
     document.mimeType?.includes('image') ||
@@ -427,6 +435,22 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
           </Button>
         </div>
       </div>
+
+      {passage !== undefined && (
+        <section ref={passageRef} id="source-passage" tabIndex={-1} aria-labelledby="source-heading"
+          className="scroll-mt-24 rounded-lg border border-border bg-card p-4 focus-visible:ring-2 focus-visible:ring-ring">
+          <h2 id="source-heading" className="text-sm font-semibold">
+            Cited passage{current?.page ? ` · Page ${current.page}` : ''}
+          </h2>
+          {current ? (
+            <blockquote className="mt-2 whitespace-pre-wrap break-words text-sm" dir="auto">{current.quote}</blockquote>
+          ) : (
+            <p className="mt-2 text-sm text-muted-foreground">
+              This passage could not be verified. The document may have changed. Run the search again for current evidence.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* 2. View Mode Navigation Tabs */}
       <div className="flex items-center justify-between border-b border-warm-border/60 pb-3">
@@ -575,7 +599,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
                 isPdf ? (
                   <div className="w-full h-[640px] relative bg-[#525659]">
                     <iframe
-                      src={`${downloadUrl}#toolbar=1`}
+                      src={`${downloadUrl}#${current?.page ? `page=${current.page}&` : ''}toolbar=1`}
                       title={document.name}
                       className="w-full h-full border-0 bg-white"
                       onError={() => setPreviewError(true)}
@@ -923,7 +947,7 @@ export function VaultDocumentDetail({ documentId, initialDocument = null }: Vaul
                       <div>
                         <h5 className="text-xs font-semibold text-warm-ink">{r.title}</h5>
                         <p className="text-[11px] text-warm-ink/60">
-                          Due: {new Date(r.dueDate).toLocaleDateString()}
+                          Due: {new Date(r.dueDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}
                         </p>
                       </div>
                     </div>

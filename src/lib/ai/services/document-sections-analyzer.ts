@@ -23,22 +23,12 @@ export class DocumentSectionsAnalyzer {
     error?: string
   }> {
     try {
-      console.log(
-        `🚀 [SECTIONS] Starting AI section analysis for "${documentName}" (${extractedText.length} chars)`
-      )
-      console.log(`📋 [SECTIONS] Document type: ${documentType}`)
-
       // Create optimized prompt for section analysis
       const prompt = this.createSectionAnalysisPrompt(
         documentType as DocumentType,
         documentName,
         extractedText
       )
-
-      console.log(
-        `📝 [SECTIONS] Generated prompt length: ${prompt.length} characters`
-      )
-      console.log(`🤖 [SECTIONS] Calling AI service with model: gpt-4`)
 
       const result = await simpleAIClient.generateCompletion({
         model: 'gpt-4o',
@@ -57,25 +47,15 @@ export class DocumentSectionsAnalyzer {
         temperature: 0.3,
       })
 
-      console.log(`📥 [SECTIONS] AI response received:`, {
-        hasContent: !!result.content,
-        contentLength: result.content?.length || 0,
-        contentPreview: result.content?.substring(0, 150) || 'No content',
-      })
-
       if (!result.content) {
         throw new Error('No response from AI service')
       }
 
       // Parse the JSON response
-      console.log('🔍 [SECTIONS] Parsing AI response...')
       const sections = this.parseSectionsResponse(result.content)
 
       // If no sections were identified, create intelligent fallback based on original document
       if (sections.length === 0) {
-        console.log(
-          '⚠️ [SECTIONS] No sections found, creating intelligent fallback from original document'
-        )
         const intelligentSections = this.createIntelligentSections(
           extractedText,
           documentName
@@ -84,26 +64,13 @@ export class DocumentSectionsAnalyzer {
       }
 
       return { success: true, sections }
-    } catch (error) {
-      console.error('❌ [SECTIONS] AI section analysis failed:', error)
-      console.error('❌ [SECTIONS] Error details:', {
-        message: error instanceof Error ? error.message : 'Unknown error',
-        stack: error instanceof Error ? error.stack : undefined,
-        documentName,
-        textLength: extractedText?.length || 0,
-      })
+    } catch {
+      console.warn('Section analysis unavailable, using local fallback')
 
       // Create intelligent fallback sections if AI fails
-      console.log(
-        '🔄 [SECTIONS] AI analysis failed, falling back to intelligent text-based section analysis...'
-      )
       const fallbackSections = this.createIntelligentSections(
         extractedText,
         documentName
-      )
-
-      console.log(
-        `✅ [SECTIONS] Fallback complete: created ${fallbackSections.length} sections`
       )
 
       return {
@@ -115,11 +82,6 @@ export class DocumentSectionsAnalyzer {
 
   private parseSectionsResponse(response: string): DocumentSection[] {
     try {
-      console.log(
-        '🔍 [SECTIONS] Parsing AI response:',
-        response.substring(0, 200) + '...'
-      )
-
       // First, try to find and parse JSON from the response
       let jsonString = ''
 
@@ -127,7 +89,6 @@ export class DocumentSectionsAnalyzer {
       const jsonMatch = response.match(/\[\s*\{[\s\S]*\}\s*\]/)
       if (jsonMatch) {
         jsonString = jsonMatch[0]
-        console.log('✅ [SECTIONS] Found JSON array using regex')
       } else {
         // Method 2: Look for JSON between code blocks
         const codeBlockMatch = response.match(
@@ -135,7 +96,6 @@ export class DocumentSectionsAnalyzer {
         )
         if (codeBlockMatch) {
           jsonString = codeBlockMatch[1]
-          console.log('✅ [SECTIONS] Found JSON in code block')
         } else {
           // Method 3: Try to extract any valid JSON array
           const lines = response.split('\n')
@@ -164,7 +124,6 @@ export class DocumentSectionsAnalyzer {
           }
 
           jsonString = jsonLines.join('\n')
-          console.log('🔄 [SECTIONS] Extracted JSON using line parsing')
         }
       }
 
@@ -172,10 +131,6 @@ export class DocumentSectionsAnalyzer {
         throw new Error('No JSON found in response')
       }
 
-      console.log(
-        '🔍 [SECTIONS] Attempting to parse JSON:',
-        jsonString.substring(0, 100) + '...'
-      )
       const parsed = JSON.parse(jsonString)
 
       if (!Array.isArray(parsed)) {
@@ -192,22 +147,9 @@ export class DocumentSectionsAnalyzer {
         pageNumber: section.pageNumber || section.page || 1,
       }))
 
-      console.log(
-        `✅ [SECTIONS] Successfully parsed ${sections.length} sections from AI response`
-      )
-      sections.forEach((section, i) => {
-        console.log(
-          `   ${i + 1}. "${section.title}" (${section.content.length} chars)`
-        )
-      })
-
       return sections
-    } catch (error) {
-      console.error('❌ [SECTIONS] Failed to parse AI response as JSON:', error)
-      console.error(
-        '❌ [SECTIONS] Response content:',
-        response.substring(0, 500)
-      )
+    } catch {
+      console.warn('Invalid section response, using local fallback')
 
       // CRITICAL FIX: Return empty array to trigger intelligent fallback
       // This prevents storing raw JSON as section content
@@ -216,7 +158,6 @@ export class DocumentSectionsAnalyzer {
   }
 
   private fallbackSectionParsing(text: string): DocumentSection[] {
-    console.log('🔄 [SECTIONS] Using text-based fallback section parsing')
     const sections: DocumentSection[] = []
     const lines = text.split('\n')
 
@@ -264,15 +205,6 @@ export class DocumentSectionsAnalyzer {
       sections.push(currentSection)
     }
 
-    console.log(
-      `🔍 [SECTIONS] Fallback parsing result: ${sections.length} sections`
-    )
-    sections.forEach((section, i) => {
-      console.log(
-        `   ${i + 1}. "${section.title}" (${section.content.length} chars)`
-      )
-    })
-
     return sections
   }
 
@@ -302,36 +234,21 @@ export class DocumentSectionsAnalyzer {
     extractedText: string,
     documentName: string
   ): DocumentSection[] {
-    console.log(
-      '🧠 [SECTIONS] Creating intelligent sections from document text'
-    )
 
     // First try text-based parsing - this should work for most structured documents
     const textSections = this.fallbackSectionParsing(extractedText)
 
     // If we found multiple sections, always use them regardless of document length
     if (textSections.length > 1) {
-      console.log(
-        `✅ [SECTIONS] Found ${textSections.length} sections using text parsing`
-      )
       return textSections
     }
-
-    console.log(
-      `⚠️ [SECTIONS] Text parsing found only ${textSections.length} section(s), trying alternative approaches...`
-    )
 
     // If only one section found, try to split intelligently by content analysis
     const words = extractedText.split(/\s+/).filter((w) => w.length > 0)
     const totalWords = words.length
 
-    console.log(
-      `📊 [SECTIONS] Document stats: ${totalWords} words, ${extractedText.length} characters`
-    )
-
     // For very short documents (< 50 words), just use single section
     if (totalWords < 50) {
-      console.log('📄 [SECTIONS] Very short document - using single section')
       return [
         {
           title: this.generateSectionTitle(extractedText, documentName),
@@ -346,13 +263,8 @@ export class DocumentSectionsAnalyzer {
       .split(/\n\s*\n/)
       .filter((p) => p.trim().length > 50) // Only include substantial paragraphs
 
-    console.log(`📝 [SECTIONS] Found ${paragraphs.length} paragraphs`)
-
     // If we have multiple substantial paragraphs, try to create sections from them
     if (paragraphs.length >= 2) {
-      console.log(
-        `📖 [SECTIONS] Attempting to create sections from ${paragraphs.length} paragraphs`
-      )
 
       const sections: DocumentSection[] = []
       // Intelligent section creation based on document length and content
@@ -403,9 +315,6 @@ export class DocumentSectionsAnalyzer {
       }
 
       if (sections.length > 1) {
-        console.log(
-          `✅ [SECTIONS] Created ${sections.length} sections from paragraph analysis`
-        )
         return sections
       }
     }
@@ -415,14 +324,10 @@ export class DocumentSectionsAnalyzer {
       textSections.length === 1 &&
       textSections[0].content.trim().length > 0
     ) {
-      console.log(
-        '✅ [SECTIONS] Using single section from text parsing with meaningful content'
-      )
       return textSections
     }
 
     // Final fallback - single section with descriptive title
-    console.log('📝 [SECTIONS] Using single section fallback')
     return [
       {
         title: this.generateSectionTitle(extractedText, documentName),

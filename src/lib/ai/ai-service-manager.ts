@@ -171,7 +171,6 @@ export class AIServiceManager implements IAIService {
     const openrouterConfig = this.aiConfig.getProviderConfig('openrouter');
     const openrouterApiKey = openrouterConfig?.apiKey || aiEnvConfig.openrouterApiKey;
     const hasOpenRouter = isRealKey(openrouterApiKey);
-    console.log('🔑 OpenRouter API key from env:', hasOpenRouter ? 'SET' : 'NOT SET (or placeholder)');
     if (hasOpenRouter) {
       try {
         const openrouterAdapter = new SmartOpenRouterAdapter({
@@ -193,8 +192,8 @@ export class AIServiceManager implements IAIService {
 
         void openrouterAdapter.initialize().then(() => {
           console.log('✅ Warmed SmartOpenRouter model catalog');
-        }).catch((error) => {
-          console.warn('⚠️ OpenRouter catalog warmup failed; chat remains available:', error);
+        }).catch(() => {
+          console.warn('OpenRouter catalog warmup failed');
         });
 
         console.log('✅ Registered SmartOpenRouter provider');
@@ -246,7 +245,6 @@ export class AIServiceManager implements IAIService {
     // Initialize ImageRouter provider if API key is available
     const { imageRouter: imageRouterConfig } = await import('@/lib/config/env');
     const imageRouterApiKey = imageRouterConfig.apiKey;
-    console.log('🎨 ImageRouter API key from env:', imageRouterApiKey ? 'SET' : 'NOT SET');
     if (imageRouterApiKey) {
       try {
         const imageRouterAdapter = new ImageRouterAdapter({

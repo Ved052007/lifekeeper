@@ -1,5 +1,11 @@
 # Lifekeeper
 
+**December 22 release review** · [Current evidence and remaining gates](docs/engineering/FINAL_AUDIT.md) · [Retrieval results](docs/engineering/RETRIEVAL_EVAL.md)
+
+For verification, start with a clean source copy including untracked implementation files and excluding all dotenv files. Existing localhost and preview settings can connect to live Supabase. Use a disposable database, synthetic identities, private fixture storage and provider doubles. Follow the [isolated verification steps](HANDOFF.md) and [deployment checklist](docs/DEPLOYMENT.md).
+
+The reminder list uses the viewer’s profile timezone for calendar deadlines and falls back to UTC. Scheduled notifications use the recipient’s timezone. Midnight UTC still represents an all-day date, including legacy values that may have meant an exact instant. Other timestamps retain instant comparisons. Document review can create separate payment, renewal and expiration alerts. Editing approved details leaves existing reminders unchanged. Resolve conflicting amounts before conversion. Bill, subscription and asset creation require an explicit three-letter currency code. Existing payment reminders survive conversion. Paid or cancelled bills do not schedule new payment alerts.
+
 > **Your life, organized and understood.**  
 > A private document vault, personal records organizer, deadline tracker, and grounded AI assistant in one place.
 
@@ -13,7 +19,7 @@
 
 ---
 
-**Release status** — The [integration checks](docs/engineering/VERIFICATION.md#e-drive-integration) passed locally. Hosted staging checks and [audit findings](docs/engineering/ISSUES.md#december-18-2026-release-fixes) remain open.
+**Production release is blocked.** [Handoff and phase status](HANDOFF.md) · [Verification](docs/engineering/VERIFICATION.md) · [Open issues](docs/engineering/ISSUES.md). Local tests use synthetic services. Hosted identity, storage, background jobs, billing, delivery and recovery still need acceptance.
 
 [Run locally](#run-locally) · [Reminders and billing](#reminders-and-billing) · [Before deploying](#before-deploying)
 
@@ -26,8 +32,8 @@ Important personal paperwork—insurance policies, medical lab reports, tax retu
 - **Store files in one private vault:** Upload single or multiple PDFs, photos, Word docs, spreadsheets, or notes into custom folders or Vault Root.
 - **Read what's inside automatically:** Lifekeeper reads uploaded documents, extracts dates, amounts, providers, and policy/invoice numbers, and shows exact source snippets so you can review before saving changes.
 - **Track bills, subscriptions, warranties & assets:** Keep structured personal records linked back to their original proof documents.
-- **Never miss a deadline:** Turn extracted due dates and renewals into calendar reminders, check your daily **Needs attention** feed, and compare renewed policies side by side.
-- **Ask questions across your vault:** Chat with the **AI Assistant** about any document—even files with generic or random filenames—with citations and confirmation cards before creating reminders.
+- **Review deadlines** — Turn extracted due dates and renewals into calendar reminders, check your daily **Needs attention** feed, and compare renewed policies side by side.
+- **Ask questions across your vault:** Chat with the **AI Assistant** to find relevant excerpts and follow citations and confirmation cards before creating reminders.
 
 ---
 
@@ -44,11 +50,13 @@ Important personal paperwork—insurance policies, medical lab reports, tax retu
 - Click any document's **title** to open its full inspector (`/documents/[id]`), where you can view detected issuer/vendor, amounts, due/renewal/expiration dates, source citations, tags, and linked records.
 - Click **Approve & Create Records** (or **Convert Approved Data**) to turn extracted information into linked Assets, Bills, Warranties, Subscriptions, or Reminders.
 
+Check the dates and currency before approval. Document review can schedule separate payment, renewal and expiration reminders. A source link opens the extracted passage. A literal match does not guarantee a correct interpretation.
+
 After approval, select **Edit document details**, correct the fields and choose **Save document details**. If the document changed elsewhere, reload before retrying. Update linked records and reminders separately.
 
 ### 3. Manage Records, Subscriptions & Reminders
 - **Records (`/records`):** Track your **Assets**, **Bills**, **Warranties**, **Subscriptions**, and **Important Dates** with attached proof documents.
-- **Subscriptions (`/subscriptions`):** Monitor recurring monthly/annual plans and renewal dates.
+- **Subscriptions (`/subscriptions`):** Review monthly equivalents and annual commitments by currency. Totals count active recurring plans that have started. The next payment date is a schedule hint. No exchange rates are applied.
 - **Reminders & Calendar (`/reminders`):** Switch between **Upcoming**, **Overdue**, **Completed**, and **Calendar** views, snooze or complete tasks, and inspect AI-suggested reminders.
 - **Needs attention (`/records/actions`):** One daily queue surfacing urgent reminders, risk/price-hike insights (`/records/insights`), pending Inbox items, and upcoming renewals.
 
@@ -60,7 +68,7 @@ After approval, select **Edit document details**, correct the fields and choose 
 
 ### 5. Ask the AI Assistant (`/chat`) & Search Anywhere (`Ctrl+K` / `⌘K`)
 - Press **`Ctrl+K`** (or **`⌘K`** on Mac) from any screen to search across documents and personal records.
-- Open **Assistant** (`/chat`) to ask questions grounded strictly in your private vault:
+- Open **Assistant** (`/chat`) to look for records and document excerpts. Try the following requests.
   - *"Summarise all my insurance policies."* (Matches extracted policy text and classifications even if a file was named `abc.pdf` or filed under **Other**.)
   - *"How many uploaded documents are subscriptions?"*
   - *"Find all bill due dates in Vault Root and add them to reminders."* (Discovers due dates across random-named files and shows an interactive confirmation card before saving reminders.)
@@ -105,7 +113,7 @@ flowchart TD
     API["API Route Handlers (/api/v1/*)"]
 
     subgraph Data["Persistence & Private Files"]
-        DB[("PostgreSQL + Prisma 6.19 (51 Models, 18 Migrations)")]
+        DB[("PostgreSQL + Prisma 6.19 (51 Models, 19 Migrations)")]
         Storage[("Supabase Private Bucket: documents / Local Fallback")]
     end
 
@@ -115,8 +123,8 @@ flowchart TD
     end
 
     subgraph AI["Grounded Assistant & Retrieval"]
-        Assistant["LifeAssistantOrchestrator (Lexical + Catalog + Confirmation Intents)"]
-        Models["Gemini / OpenRouter / OpenAI / Anthropic / Local Heuristic Fallback"]
+        Assistant["LifeAssistantOrchestrator (SQL search + optional vectors + verified excerpts + confirmed actions)"]
+        Models["Configured providers and local extraction"]
     end
 
     UI --> Auth --> API
@@ -128,15 +136,15 @@ flowchart TD
     Assistant --> Models
 ```
 
-- **Tenant & User Isolation:** Every workspace query is scoped by `organizationId` and active non-deleted rows, with explicit access checks via `canAccessDocument`.
-- **Prompt-Injection Boundary:** Document text and record notes are injected strictly inside `<untrusted_vault_data>` boundaries and mutating AI actions (such as reminder batches) require user confirmation before persistence.
-- **No-Dead-End Local Fallbacks:** If Inngest isn't running locally, uploads automatically fall back to direct extraction; if LLM keys aren't set, extraction and assistant lookups use deterministic text parsing and database queries.
+- Workspace-scoped tools read active records and documents. The assistant combines PostgreSQL lexical and identifier matches with optional dense candidates. [Offline evaluation](docs/engineering/RETRIEVAL_EVAL.md) compares a deterministic proxy and a separate local MiniLM run. The learned reranker increased latency without improving holdout citation coverage. No hosted model quality is inferred.
+- Extracted text is untrusted. Review cited passages and check dates against the original before approving changes. Assistant writes use server-side confirmation and revision checks.
+- Provider configuration affects OCR, extraction, vector indexing and generation. Local text heuristics can miss fields. Check job state and retry failures.
 
 ---
 
 ## Run Locally
 
-Use Node.js 20.9+, npm 8+ and a development PostgreSQL database. If you already have a checkout, open its root and keep your existing `.env.local`.
+Use Node.js 24, npm and a disposable development PostgreSQL database. Check every service target before starting. This workspace’s existing local and preview configuration points to live Supabase. Use a separate copy and credentials for testing.
 
 ### 1. Install and configure
 
@@ -162,6 +170,8 @@ For a fresh checkout, copy [.env.example](.env.example) to `.env.local` with `Co
 Confirm the database target before applying migrations. For an existing database, run the status command first and investigate any schema drift. These commands load `.env.local` explicitly for Prisma.
 
 ```bash
+node --env-file=.env.local node_modules/prisma/build/index.js migrate status
+# Review pending migrations and back up the isolated database before continuing.
 node --env-file=.env.local node_modules/prisma/build/index.js migrate deploy
 node --env-file=.env.local node_modules/prisma/build/index.js migrate status
 ```
@@ -208,20 +218,28 @@ Inngest checks due reminders every 15 minutes. As an alternative, schedule `POST
 
 ## Testing, Linting & Verification
 
-The [integration run](docs/engineering/VERIFICATION.md#e-drive-integration) passed 529 Jest tests, 23 regression tests, 18 migration checks, the build-scope type check and the production build. ESLint reported 2,003 warnings and zero errors. Jest ran without Google AI keys. The build used synthetic Clerk settings and a fixture database URL.
+See the [current test record](HANDOFF.md) for outcomes, failures and limits. Use isolated settings with external provider keys unset. A production build needs synthetic Clerk configuration for this check.
 
 ```bash
 # Unit & integration tests (Jest)
 npm test -- --runInBand --silent
 
-# Build-scope TypeScript check & ESLint
+# Both TypeScript scopes, lint and offline retrieval
 npm run type-check
+npm run type-check:all
 npm run lint
+npm run eval:retrieval
+npm run eval:retrieval -- --challenge
+npm run eval:retrieval -- --holdout
+npm run eval:retrieval -- --blind
+npm run eval:retrieval -- --scale
+# With cached models and the Python environment described in RETRIEVAL_EVAL.md
+npm run eval:retrieval -- --learned --json --holdout
 
 # Multi-tenant & persistence regression tests (Node + PGlite)
 npm run test:regression
 
-# Verify all 18 PostgreSQL migrations & RLS isolation (PGlite)
+# Verify all 19 PostgreSQL migrations & RLS isolation (PGlite)
 npm run test:migrations
 
 # Production build (prisma generate + next build --webpack)
@@ -234,11 +252,11 @@ npm run build
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Framework & UI** | Next.js `16.4.6` (App Router), React `19.3.0`, TypeScript `5.8.3`, Tailwind CSS `3.4`, Radix UI, Lucide |
-| **Data & State** | Prisma `6.19.3` (PostgreSQL, 51 models, 18 migrations), TanStack Query `v5`, Zustand `v5`, Zod `4.6.7` |
-| **Auth & Storage** | Clerk `6.39.7` (`src/proxy.ts`), Supabase Storage (private `documents` bucket) |
-| **Document Parsing & PDF** | `pdf-parse`, `pdf-lib`, `react-pdf` + `pdfjs-dist` `5.3.93` (local `/pdf-worker`), `mammoth`, `exceljs`, `tesseract.js` |
-| **AI, Jobs & Billing** | Vercel AI SDK `7.0.128` (Gemini / OpenRouter / OpenAI / Anthropic), Inngest `3.40`, Stripe `23.0` |
+| **Framework & UI** | Next.js `16.4.6` (App Router), React `19.3.0`, TypeScript `5.9.2`, Tailwind CSS `3.4`, Radix UI, Lucide |
+| **Data & State** | Prisma `6.19.3` (PostgreSQL, 51 models, 19 migrations), TanStack Query `v5`, Zustand `v5`, Zod `4.6.7` |
+| **Auth & Storage** | Clerk `7.15.2` (`src/proxy.ts`), Supabase Storage (private `documents` bucket) |
+| **Document Parsing & PDF** | `pdf-parse`, `pdf-lib`, `react-pdf` with its nested `pdfjs-dist` `5.3.93` (local `/pdf-worker`), `mammoth`, `exceljs`, `tesseract.js` |
+| **AI, Jobs & Billing** | Vercel AI SDK `7.0.128` (Gemini / OpenRouter / OpenAI / Anthropic), Inngest `3.54.2`, Stripe `23.0` |
 | **Testing** | Jest `30.5`, React Testing Library, `node:test`, `@electric-sql/pglite` |
 
 ---
@@ -248,7 +266,7 @@ npm run build
 ```text
 lifekeeper/
 ├── prisma/
-│   ├── migrations/              # 18 PostgreSQL migrations
+│   ├── migrations/              # 19 PostgreSQL migrations
 │   ├── schema.prisma            # 51 Prisma models
 │   └── seed.ts                  # Optional seed script
 ├── public/

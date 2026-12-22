@@ -95,6 +95,7 @@ export function ConvertDocumentDialog({
     [baseDraft, draftOverrides]
   )
 
+  const billActionable = !['PAID', 'CANCELLED'].includes(draft.paymentStatus || 'UPCOMING')
   const [createImportantDate, setCreateImportantDate] = React.useState(true)
   const [createLinkedWarrantyOverride, setCreateLinkedWarrantyOverride] = React.useState<boolean | null>(null)
   const createLinkedWarranty =
@@ -152,8 +153,8 @@ export function ConvertDocumentDialog({
           data: {
             name: draft.name,
             provider: draft.provider,
-            price: Number(draft.price || 0),
-            currency: draft.currency || 'USD',
+            price: draft.price,
+            currency: draft.currency,
             billingFrequency: draft.billingFrequency || 'MONTHLY',
             nextPaymentDate: draft.nextPaymentDate || null,
             startDate: draft.startDate || null,
@@ -165,11 +166,11 @@ export function ConvertDocumentDialog({
       } else if (recordType === 'BILL') {
         payload = {
           recordType: 'BILL',
-          createImportantDate,
+          createImportantDate: billActionable && createImportantDate,
           data: {
             provider: draft.provider,
-            amount: Number(draft.amount || 0),
-            currency: draft.currency || 'USD',
+            amount: draft.amount,
+            currency: draft.currency,
             dueDate: draft.dueDate,
             billingFrequency: draft.billingFrequency || 'MONTHLY',
             paymentStatus: draft.paymentStatus || 'UPCOMING',
@@ -202,8 +203,7 @@ export function ConvertDocumentDialog({
             identifier: draft.identifier || null,
             purchaseDate: draft.purchaseDate || null,
             purchasePrice: draft.purchasePrice !== '' && draft.purchasePrice != null ? Number(draft.purchasePrice) : null,
-            estimatedValue: draft.estimatedValue !== '' && draft.estimatedValue != null ? Number(draft.estimatedValue) : null,
-            currency: draft.currency || 'USD',
+            currency: draft.currency,
             receiptDocumentId: activeDoc.id,
             notes: draft.notes || null,
           },
@@ -371,7 +371,7 @@ export function ConvertDocumentDialog({
                   <Input
                     required
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     value={draft.price ?? ''}
                     onChange={(e) => updateField('price', e.target.value)}
@@ -381,7 +381,7 @@ export function ConvertDocumentDialog({
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Currency</label>
                   <Input
-                    value={draft.currency || 'USD'}
+                    required pattern="[A-Za-z]{3}" placeholder="Currency code" value={draft.currency ?? ''}
                     onChange={(e) => updateField('currency', e.target.value.toUpperCase())}
                     className="h-9 text-xs uppercase"
                   />
@@ -444,7 +444,7 @@ export function ConvertDocumentDialog({
                   <Input
                     required
                     type="number"
-                    step="0.01"
+                    step="any"
                     min="0"
                     value={draft.amount ?? ''}
                     onChange={(e) => updateField('amount', e.target.value)}
@@ -454,7 +454,7 @@ export function ConvertDocumentDialog({
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Currency</label>
                   <Input
-                    value={draft.currency || 'USD'}
+                    required pattern="[A-Za-z]{3}" placeholder="Currency code" value={draft.currency ?? ''}
                     onChange={(e) => updateField('currency', e.target.value.toUpperCase())}
                     className="h-9 text-xs uppercase"
                   />
@@ -506,11 +506,12 @@ export function ConvertDocumentDialog({
                 <label className="sm:col-span-2 flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={createImportantDate}
+                    disabled={!billActionable}
+                    checked={billActionable && createImportantDate}
                     onChange={(e) => setCreateImportantDate(e.target.checked)}
                     className="rounded border-border accent-forest"
                   />
-                  Also schedule a due-date Important Date reminder
+                  {billActionable ? 'Schedule a due-date reminder if one does not already exist' : 'Paid and cancelled bills do not need a payment reminder'}
                 </label>
               </div>
             )}
@@ -620,7 +621,7 @@ export function ConvertDocumentDialog({
                     <label className="text-xs font-medium">Purchase Price</label>
                     <Input
                       type="number"
-                      step="0.01"
+                      step="any"
                       min="0"
                       value={draft.purchasePrice ?? ''}
                       onChange={(e) => updateField('purchasePrice', e.target.value)}
@@ -630,7 +631,7 @@ export function ConvertDocumentDialog({
                   <div className="space-y-1">
                     <label className="text-xs font-medium">Currency</label>
                     <Input
-                      value={draft.currency || 'USD'}
+                      required pattern="[A-Za-z]{3}" placeholder="Currency code" value={draft.currency ?? ''}
                       onChange={(e) => updateField('currency', e.target.value.toUpperCase())}
                       className="h-9 text-xs uppercase"
                     />

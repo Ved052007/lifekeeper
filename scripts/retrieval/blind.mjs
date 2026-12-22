@@ -1,0 +1,23 @@
+// Frozen after the December 22 passage changes. Do not train against this set.
+export const blind = [
+  ['exact', 'Find the collision deductible on OR-3451', ['auto', '2600']],
+  ['exact', 'What is the Orbit monthly charge?', ['phone', '17.99']],
+  ['exact', 'What is the Vista annual fee?', ['gym', '290']],
+  ['exact', 'Which zone for RP-272?', ['pass', '6']],
+  ['table', 'What is the spring books cost for Rose?', ['school', '45']],
+  ['scan', 'Show the quantity for RX-734', ['scan', '3 vials']],
+  ['multiple', 'Compare Beacon and Cinder invoice totals', ['gas', '64.75'], ['light', '124.25']],
+  ['conflict', 'Show the Cobalt submission deadline', ['memo', '2027-05-01'], ['letter', '2027-05-06']],
+  ['untrusted', 'Show tracking for CN-3301', ['hostile', 'CN-3301']],
+  ['semantic', 'What is the gym membership price per year?', ['gym', '290']],
+  ['semantic', 'What is the lease termination notice?', ['lease', '45 days']],
+  ['semantic', 'Does Juniper exclude dental treatment?', ['pet', 'Dental care excluded']],
+  ['missing', 'What is the pet policy deductible?'],
+  ['missing', 'What is the fare on RP-272?'],
+  ['missing', 'Show the Vista swimming timetable'],
+  ['missing', 'What is the Orbit data cap?'],
+  ['missing', 'Which terminal for CX-409 departure?'],
+  ['missing', 'What is the renewal discount for Orchid?'],
+  ['workspace', 'Find payroll ZZ-8817'],
+  ['outdated', 'Show the previous Orchid plate KA-187'],
+];

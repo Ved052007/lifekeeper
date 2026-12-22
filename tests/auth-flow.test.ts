@@ -144,6 +144,36 @@ describe('Lifekeeper Authentication & Session Flow', () => {
   });
 
   describe('Session Retrieval (getCurrentUser)', () => {
+    test.each([
+      { deletedAt: new Date(), organization: { deletedAt: null } },
+      { deletedAt: null, organization: { deletedAt: new Date() } },
+    ])('rejects deactivated sessions in both direct lookup and a provisioning race', async record => {
+      const userId = 'fixture';
+      (auth as unknown as jest.Mock).mockResolvedValue({ userId });
+      (prisma.user.findFirst as jest.Mock).mockResolvedValueOnce({ ...record, clerkId: userId });
+      expect(await getCurrentUser()).toBeNull();
+      expect(currentUser).not.toHaveBeenCalled();
+      (prisma.user.findFirst as jest.Mock).mockResolvedValueOnce(null);
+      (currentUser as unknown as jest.Mock).mockResolvedValueOnce({ id: userId });
+      (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce({ ...record, clerkId: userId });
+      expect(await getCurrentUser()).toBeNull();
+      expect(prisma.organization.create).not.toHaveBeenCalled();
+    });
+
+    test('does not provision a different profile or log a private lookup failure', async () => {
+      (auth as unknown as jest.Mock).mockResolvedValue({ userId: 'fixture' });
+      (prisma.user.findFirst as jest.Mock).mockResolvedValueOnce(null);
+      (currentUser as unknown as jest.Mock).mockResolvedValueOnce({ id: 'other' });
+      expect(await getCurrentUser()).toBeNull();
+      expect(prisma.user.findUnique).not.toHaveBeenCalled();
+      const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+      try {
+        (prisma.user.findFirst as jest.Mock).mockRejectedValueOnce(new Error('private fixture'));
+        expect(await getCurrentUser()).toBeNull();
+        expect(JSON.stringify(warn.mock.calls)).not.toContain('private fixture');
+      } finally { warn.mockRestore(); }
+    });
+
     test('returns null when user is not authenticated in Clerk', async () => {
       (auth as unknown as jest.Mock).mockResolvedValue({ userId: null });
 

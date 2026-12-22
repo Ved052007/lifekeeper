@@ -19,8 +19,9 @@ jest.mock('@/lib/db', () => {
   };
   const emptyList = jest.fn(async () => []);
   const dbObj = {
+    $queryRaw: jest.fn(async () => []),
     user: userApi,
-    document: { findMany: emptyList },
+    document: { count: jest.fn(async () => 0), findMany: emptyList },
     personalSubscription: { findMany: emptyList },
     personalBill: { findMany: emptyList },
     personalWarranty: { findMany: emptyList },

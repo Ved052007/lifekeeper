@@ -1,3 +1,5 @@
+import { alertReached, daysToDeadline, deadlineFilter, deadlinePassed } from './calendar';
+import { actionableReminders } from './deadlines';
 import { prisma } from '@/lib/db';
 import { verifyReminderLinks } from '@/lib/records/service';
 import {
@@ -10,6 +12,7 @@ import {
   mapReminderCategoryToLifeCategory,
   mapLifeCategoryToReminderCategory,
   computeNextRecurringDate,
+  nextReminderVersion,
   DeliveryRecord,
 } from './types';
 import { computeReminderDate } from '@/lib/records/schemas';
@@ -64,24 +67,25 @@ function toIso(val: unknown): string | null {
   return null;
 }
 
-function enrichReminderRecord(raw: any, now: Date = new Date()): ReminderItem {
+function enrichReminderRecord(raw: any, now: Date = new Date(), timeZone?: string | null): ReminderItem {
   const metadata = (raw.extractedMetadata as Record<string, any>) || {};
   const category = mapLifeCategoryToReminderCategory(raw.category, metadata);
-  const channels = (raw.reminderChannels as any) || { inApp: true, email: true, push: false, sms: false };
+  const channels = (raw.reminderChannels as any) || { inApp: true, email: false, push: false, sms: false };
   const deliveryHistory: DeliveryRecord[] = Array.isArray(metadata.deliveryHistory) ? metadata.deliveryHistory : [];
 
   const due = new Date(raw.dueDate);
-  const diffMs = due.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
+  const diffDays = daysToDeadline(due, now, timeZone);
 
   const snoozedUntilStr = metadata.snoozedUntil || null;
-  const isSnoozed = snoozedUntilStr ? new Date(snoozedUntilStr).getTime() > now.getTime() : false;
+  const isSnoozed = raw.status !== 'COMPLETED' && raw.status !== 'DISMISSED' && snoozedUntilStr ? new Date(snoozedUntilStr).getTime() > now.getTime() : false;
 
   let computedStatus = raw.status as 'UPCOMING' | 'DUE_SOON' | 'OVERDUE' | 'COMPLETED' | 'DISMISSED';
   if (computedStatus !== 'COMPLETED' && computedStatus !== 'DISMISSED') {
-    if (diffMs < 0) {
+    if (isSnoozed) {
+      computedStatus = 'UPCOMING';
+    } else if (deadlinePassed(due, now, timeZone)) {
       computedStatus = 'OVERDUE';
-    } else if (raw.reminderDate && new Date(raw.reminderDate).getTime() <= now.getTime()) {
+    } else if (alertReached(new Date(raw.reminderDate ?? computeReminderDate(due, raw.reminderLeadDays ?? 7)), now, timeZone)) {
       computedStatus = 'DUE_SOON';
     } else {
       computedStatus = 'UPCOMING';
@@ -89,7 +93,7 @@ function enrichReminderRecord(raw: any, now: Date = new Date()): ReminderItem {
   }
 
   const isOverdue = computedStatus === 'OVERDUE';
-  const daysOverdue = isOverdue ? Math.max(1, Math.floor(Math.abs(diffMs) / (1000 * 60 * 60 * 24))) : 0;
+  const daysOverdue = isOverdue ? Math.max(1, -diffDays) : 0;
   const daysUntilDue = diffDays;
 
   return {
@@ -104,7 +108,7 @@ function enrichReminderRecord(raw: any, now: Date = new Date()): ReminderItem {
     reminderLeadDays: raw.reminderLeadDays ?? 7,
     channels: {
       inApp: Boolean(channels.inApp ?? true),
-      email: Boolean(channels.email ?? true),
+      email: channels.email === true,
       push: Boolean(channels.push ?? false),
       sms: Boolean(channels.sms ?? false),
     },
@@ -162,7 +166,8 @@ function enrichReminderRecord(raw: any, now: Date = new Date()): ReminderItem {
 
 export async function listReminders(
   organizationId: string,
-  params: ListRemindersQuery
+  params: ListRemindersQuery,
+  timeZone?: string | null,
 ): Promise<{
   items: ReminderItem[];
   pagination: { page: number; limit: number; total: number; totalPages: number };
@@ -183,11 +188,9 @@ export async function listReminders(
 
   // View-based filtering
   if (params.view === 'upcoming') {
-    where.status = { notIn: ['COMPLETED', 'DISMISSED'] };
-    where.dueDate = { gte: now };
+    where.AND = [actionableReminders(now), deadlineFilter(now, false, timeZone)];
   } else if (params.view === 'overdue') {
-    where.status = { notIn: ['COMPLETED', 'DISMISSED'] };
-    where.dueDate = { lt: now };
+    where.AND = [actionableReminders(now), deadlineFilter(now, true, timeZone)];
   } else if (params.view === 'completed') {
     where.status = 'COMPLETED';
   } else if (params.view === 'calendar') {
@@ -227,10 +230,10 @@ export async function listReminders(
   // Category filter
   if (params.category && params.category !== 'ALL') {
     const lifeCategory = mapReminderCategoryToLifeCategory(params.category as ReminderCategory);
-    where.OR = [
+    where.AND = [...(where.AND ?? []), { OR: [
       { category: lifeCategory },
       { extractedMetadata: { path: ['reminderCategory'], equals: params.category } },
-    ];
+    ] }];
   }
 
   // Ordering
@@ -248,7 +251,7 @@ export async function listReminders(
       where,
       skip,
       take: limit,
-      orderBy,
+      orderBy: [orderBy, { id: 'asc' }],
       include: {
         document: { select: { id: true, name: true, mimeType: true, documentType: true } },
         asset: { select: { id: true, name: true, category: true } },
@@ -262,15 +265,15 @@ export async function listReminders(
     prisma.lifeReminder.count({
       where: {
         organizationId,
-        status: { notIn: ['COMPLETED', 'DISMISSED'] },
-        dueDate: { gte: now },
+        ...actionableReminders(now),
+        AND: [deadlineFilter(now, false, timeZone)],
       },
     }),
     prisma.lifeReminder.count({
       where: {
         organizationId,
-        status: { notIn: ['COMPLETED', 'DISMISSED'] },
-        dueDate: { lt: now },
+        ...actionableReminders(now),
+        AND: [deadlineFilter(now, true, timeZone)],
       },
     }),
     prisma.lifeReminder.count({
@@ -285,12 +288,13 @@ export async function listReminders(
   const dueThisWeekCount = await prisma.lifeReminder.count({
     where: {
       organizationId,
-      status: { notIn: ['COMPLETED', 'DISMISSED'] },
-      dueDate: { gte: now, lte: oneWeekFromNow },
+      ...actionableReminders(now),
+      AND: [deadlineFilter(now, false, timeZone)],
+      dueDate: { lte: oneWeekFromNow },
     },
   });
 
-  const items = rawItems.map((item) => enrichReminderRecord(item, now));
+  const items = rawItems.map((item) => enrichReminderRecord(item, now, timeZone));
 
   return {
     items,
@@ -310,7 +314,7 @@ export async function listReminders(
   };
 }
 
-export async function getReminder(organizationId: string, id: string): Promise<ReminderItem | null> {
+export async function getReminder(organizationId: string, id: string, timeZone?: string | null): Promise<ReminderItem | null> {
   const raw = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
     include: {
@@ -323,13 +327,15 @@ export async function getReminder(organizationId: string, id: string): Promise<R
   });
 
   if (!raw) return null;
-  return enrichReminderRecord(raw);
+  return enrichReminderRecord(raw, new Date(), timeZone);
 }
 
 export async function createReminder(
   organizationId: string,
   userId: string,
-  input: CreateReminderInput
+  input: CreateReminderInput,
+  id?: string,
+  timeZone?: string | null,
 ): Promise<ReminderItem> {
   const reminderDate =
     input.reminderDate || computeReminderDate(input.dueDate, input.reminderLeadDays ?? 7);
@@ -345,6 +351,7 @@ export async function createReminder(
   await verifyReminderLinks(organizationId, input);
   const created = await prisma.lifeReminder.create({
     data: {
+      ...(id ? { id } : {}),
       organizationId,
       userId,
       title: input.title,
@@ -374,13 +381,14 @@ export async function createReminder(
     },
   });
 
-  return enrichReminderRecord(created);
+  return enrichReminderRecord(created, new Date(), timeZone);
 }
 
 export async function updateReminder(
   organizationId: string,
   id: string,
-  input: UpdateReminderInput
+  input: UpdateReminderInput,
+  timeZone?: string | null,
 ): Promise<ReminderItem | null> {
   const existing = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
@@ -401,15 +409,26 @@ export async function updateReminder(
 
   const effectiveDueDate = input.dueDate || existing.dueDate;
   const effectiveLead = input.reminderLeadDays !== undefined ? input.reminderLeadDays : existing.reminderLeadDays;
-  const reminderDate = input.reminderDate || computeReminderDate(effectiveDueDate, effectiveLead);
+  const changedSchedule = effectiveDueDate.getTime() !== existing.dueDate.getTime() || effectiveLead !== existing.reminderLeadDays;
+  const reminderDate = input.reminderDate ?? (changedSchedule
+    ? computeReminderDate(effectiveDueDate, effectiveLead)
+    : existing.reminderDate);
+
+  const updatedAt = nextReminderVersion(existing.updatedAt);
+  // A new occurrence must not reuse an earlier delivery key on the same day.
+  // Keep the old receipts, and leave the key alone for unrelated edits.
+  if (changedSchedule || reminderDate?.getTime() !== existing.reminderDate?.getTime()) {
+    metadata.scheduleRevision = updatedAt.getTime();
+  }
 
   const lifeCategory = input.category
     ? mapReminderCategoryToLifeCategory(input.category)
     : existing.category;
 
   const updated = await prisma.lifeReminder.update({
-    where: { id, organizationId },
+    where: { id, organizationId, updatedAt: existing.updatedAt },
     data: {
+      updatedAt,
       title: input.title !== undefined ? input.title : existing.title,
       description: input.description !== undefined ? input.description : existing.description,
       category: lifeCategory,
@@ -442,7 +461,7 @@ export async function updateReminder(
     },
   });
 
-  return enrichReminderRecord(updated);
+  return enrichReminderRecord(updated, new Date(), timeZone);
 }
 
 export async function deleteReminder(organizationId: string, id: string): Promise<boolean> {
@@ -451,20 +470,24 @@ export async function deleteReminder(organizationId: string, id: string): Promis
   });
   if (!existing) return false;
 
-  await prisma.lifeReminder.delete({ where: { id } });
+  await prisma.lifeReminder.delete({ where: { id, organizationId, updatedAt: existing.updatedAt } });
   return true;
 }
 
 export async function snoozeReminder(
   organizationId: string,
   id: string,
-  input: SnoozeReminderInput
+  input: SnoozeReminderInput,
+  timeZone?: string | null,
 ): Promise<ReminderItem | null> {
   const existing = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
   });
   if (!existing) return null;
 
+  if (existing.status === 'COMPLETED' || existing.status === 'DISMISSED') {
+    throw new Error('Reopen this reminder before snoozing it.');
+  }
   const now = new Date();
   let snoozeUntilDate: Date;
 
@@ -485,8 +508,9 @@ export async function snoozeReminder(
   if (input.reason) metadata.snoozeReason = input.reason;
 
   const updated = await prisma.lifeReminder.update({
-    where: { id },
+    where: { id, organizationId, updatedAt: existing.updatedAt },
     data: {
+      updatedAt: nextReminderVersion(existing.updatedAt),
       reminderDate: snoozeUntilDate,
       status: 'UPCOMING', // reset status to UPCOMING while snoozed
       extractedMetadata: metadata,
@@ -500,71 +524,28 @@ export async function snoozeReminder(
     },
   });
 
-  return enrichReminderRecord(updated);
+  return enrichReminderRecord(updated, new Date(), timeZone);
 }
 
 export async function completeReminder(
   organizationId: string,
-  id: string
+  id: string,
+  timeZone?: string | null,
 ): Promise<{ reminder: ReminderItem; nextRecurringInstance: ReminderItem | null }> {
-  const existing = await prisma.lifeReminder.findFirst({
-    where: { id, organizationId },
-  });
-  if (!existing) throw new Error('Reminder not found');
+  return prisma.$transaction(async tx => {
+    const existing = await tx.lifeReminder.findFirst({
+      where: { id, organizationId },
+    });
+    if (!existing) throw new Error('Reminder not found');
 
-  const now = new Date();
-  const completed = await prisma.lifeReminder.update({
-    where: { id },
-    data: {
-      status: 'COMPLETED',
-      completedAt: now,
-    },
-    include: {
-      document: { select: { id: true, name: true, mimeType: true, documentType: true } },
-      asset: { select: { id: true, name: true, category: true } },
-      subscription: { select: { id: true, name: true, provider: true } },
-      bill: { select: { id: true, provider: true, amount: true, currency: true } },
-      warranty: { select: { id: true, product: true, expirationDate: true } },
-    },
-  });
-
-  let nextRecurringInstance: ReminderItem | null = null;
-
-  // Handle recurring reminders: schedule the next instance automatically!
-  if (existing.isRecurring && existing.recurrenceRule && existing.recurrenceRule !== 'NONE') {
-    const nextDueDate = computeNextRecurringDate(existing.dueDate, existing.recurrenceRule as any);
-    const nextReminderDate = computeReminderDate(nextDueDate, existing.reminderLeadDays);
-
-    const metadata = (existing.extractedMetadata as Record<string, any>) || {};
-    const nextMetadata = {
-      ...metadata,
-      previousReminderId: existing.id,
-      deliveryHistory: [],
-      snoozedUntil: null,
-      lastNotifiedAt: null,
-    };
-
-    const nextCreated = await prisma.lifeReminder.create({
+    if (existing.status === 'COMPLETED') return { reminder: enrichReminderRecord(existing, new Date(), timeZone), nextRecurringInstance: null };
+    const now = new Date();
+    const completed = await tx.lifeReminder.update({
+      where: { id, organizationId, updatedAt: existing.updatedAt },
       data: {
-        organizationId: existing.organizationId,
-        userId: existing.userId,
-        title: existing.title,
-        description: existing.description,
-        category: existing.category,
-        dueDate: nextDueDate,
-        reminderDate: nextReminderDate,
-        reminderLeadDays: existing.reminderLeadDays,
-        reminderChannels: existing.reminderChannels || { inApp: true, email: true },
-        status: 'UPCOMING',
-        priority: existing.priority,
-        isRecurring: true,
-        recurrenceRule: existing.recurrenceRule,
-        extractedMetadata: nextMetadata,
-        documentId: existing.documentId,
-        assetId: existing.assetId,
-        subscriptionId: existing.subscriptionId,
-        billId: existing.billId,
-        warrantyId: existing.warrantyId,
+        updatedAt: nextReminderVersion(existing.updatedAt),
+        status: 'COMPLETED',
+        completedAt: now,
       },
       include: {
         document: { select: { id: true, name: true, mimeType: true, documentType: true } },
@@ -575,24 +556,80 @@ export async function completeReminder(
       },
     });
 
-    nextRecurringInstance = enrichReminderRecord(nextCreated);
-  }
+    let nextRecurringInstance: ReminderItem | null = null;
 
-  return {
-    reminder: enrichReminderRecord(completed),
-    nextRecurringInstance,
-  };
+    // Handle recurring reminders: schedule the next instance automatically!
+    if (existing.isRecurring && existing.recurrenceRule && existing.recurrenceRule !== 'NONE') {
+      // Reopening and completing again must not fork the recurring series.
+      const successor = await tx.lifeReminder.findFirst({
+        where: { organizationId, extractedMetadata: { path: ['previousReminderId'], equals: id } },
+        select: { id: true },
+      });
+      if (successor) return { reminder: enrichReminderRecord(completed, new Date(), timeZone), nextRecurringInstance: null };
+      const nextDueDate = computeNextRecurringDate(existing.dueDate, existing.recurrenceRule as any);
+      const nextReminderDate = computeReminderDate(nextDueDate, existing.reminderLeadDays);
+
+      const metadata = (existing.extractedMetadata as Record<string, any>) || {};
+      const nextMetadata = {
+        ...metadata,
+        previousReminderId: existing.id,
+        idempotencyKeys: [],
+        deliveryHistory: [],
+        snoozedUntil: null,
+        lastNotifiedAt: null,
+      };
+
+      const nextCreated = await tx.lifeReminder.create({
+        data: {
+          organizationId: existing.organizationId,
+          userId: existing.userId,
+          title: existing.title,
+          description: existing.description,
+          category: existing.category,
+          dueDate: nextDueDate,
+          reminderDate: nextReminderDate,
+          reminderLeadDays: existing.reminderLeadDays,
+          reminderChannels: existing.reminderChannels || { inApp: true, email: false },
+          status: 'UPCOMING',
+          priority: existing.priority,
+          isRecurring: true,
+          recurrenceRule: existing.recurrenceRule,
+          extractedMetadata: nextMetadata,
+          documentId: existing.documentId,
+          assetId: existing.assetId,
+          subscriptionId: existing.subscriptionId,
+          billId: existing.billId,
+          warrantyId: existing.warrantyId,
+        },
+        include: {
+          document: { select: { id: true, name: true, mimeType: true, documentType: true } },
+          asset: { select: { id: true, name: true, category: true } },
+          subscription: { select: { id: true, name: true, provider: true } },
+          bill: { select: { id: true, provider: true, amount: true, currency: true } },
+          warranty: { select: { id: true, product: true, expirationDate: true } },
+        },
+      });
+
+      nextRecurringInstance = enrichReminderRecord(nextCreated, new Date(), timeZone);
+    }
+
+    return {
+      reminder: enrichReminderRecord(completed, new Date(), timeZone),
+      nextRecurringInstance,
+    };
+  });
 }
 
-export async function dismissReminder(organizationId: string, id: string): Promise<ReminderItem | null> {
+export async function dismissReminder(organizationId: string, id: string, timeZone?: string | null): Promise<ReminderItem | null> {
   const existing = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
   });
   if (!existing) return null;
 
   const updated = await prisma.lifeReminder.update({
-    where: { id },
+    where: { id, organizationId, updatedAt: existing.updatedAt },
     data: {
+      updatedAt: nextReminderVersion(existing.updatedAt),
       status: 'DISMISSED',
     },
     include: {
@@ -604,18 +641,19 @@ export async function dismissReminder(organizationId: string, id: string): Promi
     },
   });
 
-  return enrichReminderRecord(updated);
+  return enrichReminderRecord(updated, new Date(), timeZone);
 }
 
-export async function reopenReminder(organizationId: string, id: string): Promise<ReminderItem | null> {
+export async function reopenReminder(organizationId: string, id: string, timeZone?: string | null): Promise<ReminderItem | null> {
   const existing = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
   });
   if (!existing) return null;
 
   const updated = await prisma.lifeReminder.update({
-    where: { id },
+    where: { id, organizationId, updatedAt: existing.updatedAt },
     data: {
+      updatedAt: nextReminderVersion(existing.updatedAt),
       status: 'UPCOMING',
       completedAt: null,
     },
@@ -628,7 +666,7 @@ export async function reopenReminder(organizationId: string, id: string): Promis
     },
   });
 
-  return enrichReminderRecord(updated);
+  return enrichReminderRecord(updated, new Date(), timeZone);
 }
 
 export async function getUserNotificationPreferences(
@@ -648,7 +686,7 @@ export async function getUserNotificationPreferences(
           },
         },
       })
-      .catch(() => null) ?? Promise.resolve(null),
+      ?? Promise.resolve(null),
   ]);
 
   const extra = (orgSetting?.settings ?? {}) as Record<string, unknown>;
@@ -691,7 +729,7 @@ export async function updateUserNotificationPreferences(
   organizationId: string,
   prefs: NotificationPreferences
 ): Promise<NotificationPreferences> {
-  await Promise.all([
+  await prisma.$transaction([
     prisma.notificationPreference.upsert({
       where: {
         userId_category: {
@@ -710,6 +748,8 @@ export async function updateUserNotificationPreferences(
         digestTime: prefs.digestTime,
       },
       update: {
+        // A workspace transfer can leave an earlier user + category row.
+        organizationId,
         inApp: prefs.inApp,
         email: prefs.email,
         push: prefs.push,
@@ -717,7 +757,7 @@ export async function updateUserNotificationPreferences(
         digestTime: prefs.digestTime,
       },
     }),
-    prisma.organizationSettings?.upsert?.({
+    prisma.organizationSettings.upsert({
       where: {
         organizationId_category: {
           organizationId,
@@ -743,7 +783,7 @@ export async function updateUserNotificationPreferences(
           dailySummaryEmail: prefs.dailySummaryEmail,
         },
       },
-    }) ?? Promise.resolve(null),
+    }),
   ]);
 
   return prefs;

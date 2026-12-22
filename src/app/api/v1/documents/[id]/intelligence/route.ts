@@ -75,10 +75,10 @@ export async function GET(
       asset: document.asset,
       reminders: document.lifeReminders,
     });
-  } catch (error) {
-    console.error('Error in GET /api/v1/documents/[id]/intelligence:', error);
+  } catch {
+    console.error('document.intelligence.read.failed');
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Internal server error' },
+      { error: 'Internal server error' },
       { status: 500 }
     );
   }
@@ -166,8 +166,8 @@ export async function POST(
             }
           }
         }
-      } catch (extractErr) {
-        console.warn('File retrieval/extraction fallback failed:', extractErr);
+      } catch {
+        console.warn('document.intelligence.local-extraction.failed');
       }
     }
 
@@ -176,9 +176,10 @@ export async function POST(
       text,
       document.name,
       document.mimeType,
-      { imageBuffer, pdfBuffer }
+      { imageBuffer, pdfBuffer, signal: request.signal }
     );
 
+    request.signal.throwIfAborted();
     // Persist extraction to database
     await saveDocumentIntelligence(document.id, intelligence);
 
@@ -189,9 +190,10 @@ export async function POST(
     });
   } catch (error) {
     if (error instanceof CaptureError) return NextResponse.json({ error: error.message }, { status: error.status });
-    console.error('Error in POST /api/v1/documents/[id]/intelligence:', error);
+    if (request.signal.aborted) return NextResponse.json({ error: 'Extraction interrupted' }, { status: 408 });
+    console.error('document.intelligence.extraction.failed');
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Internal server error' },
+      { error: 'Internal server error' },
       { status: 500 }
     );
   }

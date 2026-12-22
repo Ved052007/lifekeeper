@@ -15,8 +15,13 @@ export interface DocumentCitation {
   documentId: string;
   documentName: string;
   snippet?: string;
+  completeText?: boolean;
   pageNumber?: number;
-  score?: number;
+  revision?: string;
+  spanId?: string;
+  chunkId?: string;
+  start?: number;
+  end?: number;
   url: string;
 }
 
@@ -47,12 +52,13 @@ export interface PendingConfirmation {
   title: string;
   description: string;
   payload: Record<string, any>;
-  status: 'pending' | 'confirmed' | 'cancelled';
+  status: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'unavailable';
   createdAt: string;
   expiresAt?: string;
 }
 
 export interface AssistantMessage {
+  documentId?: string;
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -84,7 +90,7 @@ export interface SearchRecordsArgs {
 
 export interface GetUpcomingRemindersArgs {
   daysAhead?: number;
-  status?: 'all' | 'UPCOMING' | 'SNOOZED' | 'OVERDUE' | 'COMPLETED';
+  status?: 'all' | 'UPCOMING' | 'SNOOZED' | 'OVERDUE' | 'COMPLETED' | 'DISMISSED';
 }
 
 export interface CalculateSubscriptionSpendingArgs {

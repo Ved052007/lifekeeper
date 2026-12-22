@@ -9,10 +9,10 @@ export async function GET() {
   try {
     const { userId } = await auth();
     if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401, headers });
-    const user = await prisma.user.findFirst({ where: { clerkId: userId, deletedAt: null }, select: { organizationId: true } });
+    const user = await prisma.user.findFirst({ where: { clerkId: userId, deletedAt: null }, select: { organizationId: true, timezone: true } });
     if (!user?.organizationId) return NextResponse.json({ error: 'Account unavailable' }, { status: 403, headers });
     const [vault, reminders] = await Promise.all([readVaultTotals(user.organizationId), readUpcomingReminders(user.organizationId)]);
-    return NextResponse.json({ ...storageMetrics(vault._sum.size ?? 0), upcomingActivity: upcomingActivity(reminders) }, { headers });
+    return NextResponse.json({ ...storageMetrics(vault._sum.size ?? 0), upcomingActivity: upcomingActivity(reminders, user.timezone) }, { headers });
   } catch {
     return NextResponse.json({ error: 'Workspace navigation data unavailable' }, { status: 503, headers });
   }

@@ -1,5 +1,29 @@
 # Issue inventory
 
+## Phase 12 • Checkpoint 9
+
+| Priority | Cause and location | Disposition |
+|---|---|---|
+| P0 | auth.ts could return a deactivated user after provisioning. UserUpdateSchema passed unrecognized fields into a database write. | Guard identity and workspace after lookup and on write. Strict preferences. auth-flow and account-session passed. Hosted lifecycle open. |
+| P1 | UTC formatting disagreed with profile days. Old delivery keys could suppress rescheduled alerts. Partial record edits reset channel defaults. | Scheduler, reminder and record services, schemas, UI, assistant and global search updated. Local dates, channel retention, metadata ownership and concurrent delivery tested. Real receipt open. |
+| P1 | Processor logs contained document details. Superseded jobs could emit stale outcomes. Partial vector writes could outlive failed indexing. | Scoped worker, redacted errors and generation-specific cleanup. Processor and embedding tests passed. Provider cleanup and retention open. |
+| P1 | Current-policy questions ranked future terms. | retrieval.ts filters clearly inactive terms. Remaining conflicts and generated claims need evaluation. |
+| P1 | No hosted identity, restore, migration window, monitoring or cost evidence. | Block release pending isolated staging acceptance. |
+| P2 | Advisory and lint debt. | 18 moderate, 3 low advisories and 1,931 warnings. Review by exposure without suppressing checks. |
+
+
+## Phase 1 • December 22
+
+| Priority | Evidence and root cause | Implementation and verification | Status |
+| --- | --- | --- | --- |
+| P1 | Old intelligence approval could override archive state in records/convert-document.ts | Recheck the current workflow, nested approval and organization. PGlite and conversion tests reject archived sources. | Locally verified |
+| P1 | Conversion and suggestions independently scheduled the same payment | Reuse deadline IDs, check existing occurrences, guard inactive records, query scoped linked dates in reminders/ai-suggestions.ts. Conversion and reminder-deadlines tests cover legacy IDs and paid bills. | Local tests passed. Verify concurrent cross-path creation |
+| P1 | records/schemas.ts silently assigned USD | Require explicit denomination. personal-records tests exercise missing currency. | Local tests passed. Float precision open |
+| P1 | UTC rollover disagreed with profile dates | reminders/calendar.ts and scheduler.ts use account days. Test DST, UTC offsets and fallback. | Partial. Legacy midnight ambiguity and remaining UI checks open |
+| P2 | Chromium startup intermittently locked DevToolsActivePort | phase-zero-browser.mjs retries EBUSY while the child is live. | Verified in local replay verify-25172 |
+
+## Historical records
+
 P0 blocks a core workflow. P1 is a major reliability, correctness, or release risk. P2 is quality debt or a narrower regression. Loop 0 observations are historical. Current dispositions follow the table.
 
 | Priority | Finding | Evidence and follow-through |
@@ -147,7 +171,7 @@ Loop 2 resolved a horizontal overflow in the existing showcase tabs at tablet wi
 | P2 | The signed-out landing header overflowed at 320 px and the profile loading branch masked the signed-out prompt. | Allowed the public header to reflow, used the archive palette and added a skip target. Profile loading now depends on the signed-in state once Clerk has loaded. |
 | P2 | Additional legacy source tests and full-tree TypeScript remain open. | The separate `src/` Jest run reproduced the same 23 baseline failures in the AI service manager and file-processing adapter suites. Full-tree TypeScript still reports legacy component and fixture diagnostics. The build-scope check and standard test commands pass. |
 
-## Loop 16 dispositions
+## Earlier release dispositions
 
 | Priority | Finding | Outcome |
 | --- | --- | --- |

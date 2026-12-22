@@ -1,5 +1,10 @@
 # Performance baseline
 
+## Phase 12 • Paired replay
+
+At 2,000 rows the offline scale run measured baseline to indexed median SQL of 35.33 to 2.12 ms for deductible and 30.79 to 14.94 ms for premium plus ID. Native PostgreSQL under concurrent verification measured 459.27 ms for index creation with ShareLock and 615.14 ms for the 1,000-row query including ten long extractions. These single samples were slower than the previous 307.8 and 426.3 ms. No causal improvement or hosted SLO is claimed. See [learned ranking](RETRIEVAL_EVAL.md).
+
+
 Measured on 2026-11-28 in the local Windows workspace. Measurements are lab samples. Browser captures use Next dev with a signed-out session. Production bundle measurements use the completed Webpack build. They represent different conditions and must be compared separately.
 
 ## Browser load
@@ -135,3 +140,40 @@ Real-user latency, deployed PostgreSQL plans, provider token and model latency, 
 ## Loop 14 performance recheck
 
 Before upgrading Next.js, the Loop 13 fixture reproduced the 339-byte workspace navigation response and 310,245 gzip bytes of initial Records JavaScript. Warmed medians were 32.53 ms for full overview and 30.47 ms for navigation. Records browser LCP was 140 ms and CLS was 0.00153. Paired extraction yielded identical evidence and medians of 4.80 → 4.20 ms and 8.51 → 7.55 ms for its large fixtures. These are local performance regression checks. Deployed timings and an equivalent post-upgrade performance profile remain **UNVERIFIED**.
+
+## Checkpoint 6 • Phase 7
+
+Global search previously lowercased the full extraction once per word. It now does that once per matching document, stops at an unbeatable offset zero and selects only rendered record fields. No result cache was added. Timed the old and new position loops in Node with performance.now, alternating order for four warmups and 20 measured runs. Each batch contained 20 uppercase synthetic strings with a late hit on term nine of ten. Asserted identical offsets on every run. These are CPU microbenchmarks in ms, excluding database, HTTP and UI work.
+
+| Characters per document | Previous median / p95 | Current median / p95 |
+| --- | --- | --- |
+| 2,000 | 0.46 / 0.77 | 0.34 / 0.62 |
+| 32,000 | 7.95 / 9.04 | 5.80 / 6.38 |
+| 500,000 | 194.41 / 210.20 | 105.39 / 115.96 |
+
+Separate PGlite node --import tsx scripts/retrieval/evaluate.mjs --scale run checked edit, archive, deletion and replacement visibility at each scale. At 2,000 documents the baseline and lexical median/p95 were 51.61/58.43 versus 3.14/4.24 ms for collision deductible and 42.44/55.42 versus 20.82/27.33 ms for premium OR-3451. The mixed identifier still scans text. These measure SQL candidate retrieval alone. Concurrent local builds can affect absolute timings.
+
+Action Center and Insights previously scanned for benefits and effective dates even without a linked asset. No overlap finding can exist without that link. Ran detectInsights with 400 unlinked synthetic policies and 400 expiry reminders dated one day after the stated expiry. Three warmups, ten measurements in each revision. At approximately 2,000 characters median CPU time was 17.20 then 14.87 ms. At 32,000 it was 102.09 then 65.44 ms. All four runs produced 401 findings and identical serialized output digest prefix 09233798cf0d. Separate runs, no HTTP or database timing included. Capacity builds below predate this optimization.
+
+### Isolated HTTP capacity
+
+Two fixture production builds using PGlite and synthetic identities, verify-34288 then verify-43344, before and after global search changes. Eight warm requests per route, size and concurrency, 384 total with zero errors. Chromium visual probes passed. Concurrency 1 / 4 / 8 timings in ms. With eight samples p95 is the maximum.
+
+| Documents | Search median before | Search median after | Search p95 before | Search p95 after | Median bytes both |
+|---|---|---|---|---|---|
+| 12 | 55 / 137 / 292 | 46 / 116 / 184 | 65 / 212 / 472 | 63 / 169 / 260 | 5,059 |
+| 720 | 55 / 115 / 237 | 35 / 78 / 137 | 64 / 185 / 358 | 38 / 116 / 224 | 8,395 |
+
+The first measurement overlapped another build. Unchanged routes also moved substantially. Treat HTTP timings as observations only. At 720 documents and concurrency eight the second build measured median/p95 of 673/674 ms for actions, 592/605 for insights and 241/261 for evidence. Prioritize server-side scan costs and repeat with dedicated PostgreSQL under controlled load before setting latency targets.
+
+## Phase 11 • passage selection
+
+The initial single-process samples suggested a head-match speedup and possible tail regression. Compared the original and changed selectPassage functions in a paired Node 24 process, same TypeScript transpilation, five warmup pairs and 25 alternating measured pairs for each case. The synthetic text placed “Sapphire indemnity USD 416.” before or after repeated “Archive line item. ” text. The query was “Sapphire indemnity”. All six cases returned identical complete evidence objects between versions. Only stop once all distinct query forms have offsets. The original full scan is still needed if a variant is absent.
+
+| Approximate characters | Head median before → after, ms | Tail median before → after, ms |
+| ---: | ---: | ---: |
+| 32,000 | 1.675 → 0.078 | 1.787 → 1.752 |
+| 120,000 | 6.330 → 0.090 | 6.090 → 5.830 |
+| 500,000 | 20.168 → 0.112 | 20.729 → 20.894 |
+
+Other verification was running. The tail measurements are mixed, with a slight increase at 500,000. These are local token scans only. The separate pre-change PostgreSQL 18.3 run measured 499 ms for search through 1,000 documents including ten long tails and 302 ms for index creation. No end-to-end speedup inferred.

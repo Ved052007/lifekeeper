@@ -48,31 +48,15 @@ export class AIRequestExecutor {
       model = 'openai/gpt-4o-mini',
       maxTokens = 2000,
       temperature = 0.3,
-      timeoutMs = 60000,
-      contextInfo = {}
+      timeoutMs = 60000
     } = request
 
-    const { analyzerName = 'AI_EXECUTOR', documentName, organizationId } = contextInfo
     const startTime = Date.now()
-
-    console.log(`🔍 [${analyzerName}] Starting AI analysis request`)
-    console.log(`🔍 [${analyzerName}] Model: ${model}, Tokens: ${maxTokens}, Temperature: ${temperature}`)
-    console.log(`🔍 [${analyzerName}] Prompt length: ${prompt.length} characters`)
-    if (documentName) console.log(`🔍 [${analyzerName}] Document: ${documentName}`)
-    if (organizationId) console.log(`🔍 [${analyzerName}] Organization: ${organizationId}`)
-
     try {
-      // Execute with timeout protection
-      const result = await this.executeWithTimeout(
-        this.performAIRequest(prompt, systemMessage, model, maxTokens, temperature),
-        timeoutMs,
-        `${analyzerName} AI request`
+      const result = await this.performAIRequest(
+        prompt, systemMessage, model, maxTokens, temperature, AbortSignal.timeout(timeoutMs)
       )
-
       const responseTime = Date.now() - startTime
-      console.log(`✅ [${analyzerName}] AI request completed in ${responseTime}ms`)
-      console.log(`✅ [${analyzerName}] Response length: ${result.content?.length || 0} characters`)
-
       if (!result.content) {
         throw new Error('No content in AI response')
       }
@@ -89,7 +73,7 @@ export class AIRequestExecutor {
 
     } catch (error) {
       const responseTime = Date.now() - startTime
-      console.error(`❌ [${analyzerName}] AI request failed after ${responseTime}ms:`, error)
+      console.warn('analysis.request.failed', { responseTime })
       
       return {
         content: '',
@@ -117,7 +101,6 @@ export class AIRequestExecutor {
       if (result.status === 'fulfilled') {
         return result.value
       } else {
-        console.error(`❌ [AI_EXECUTOR] Batch request ${index} failed:`, result.reason)
         return {
           content: '',
           success: false,
@@ -161,7 +144,6 @@ export class AIRequestExecutor {
         
       } catch (error) {
         lastError = error instanceof Error ? error : new Error('Unknown error')
-        console.warn(`⚠️ [AI_EXECUTOR] Attempt ${attempt} failed:`, lastError.message)
       }
 
       // Wait before retry (except on last attempt)
@@ -191,10 +173,11 @@ export class AIRequestExecutor {
     systemMessage: string,
     model: string,
     maxTokens: number,
-    temperature: number
+    temperature: number,
+    signal: AbortSignal
   ): Promise<{ content: string; tokensUsed?: number }> {
     const result = await simpleAIClient.generateCompletion({
-      model,
+      signal, model,
       messages: [
         {
           role: 'system',
@@ -212,33 +195,6 @@ export class AIRequestExecutor {
     return {
       content: result.content || '',
       tokensUsed: result.usage?.totalTokens
-    }
-  }
-
-  /**
-   * Execute with timeout protection
-   */
-  private async executeWithTimeout<T>(
-    promise: Promise<T>,
-    timeoutMs: number,
-    operation: string
-  ): Promise<T> {
-    let timeoutId: NodeJS.Timeout
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        console.error(`🚨 [AI_EXECUTOR] TIMEOUT - ${operation} exceeded ${timeoutMs}ms`)
-        reject(new Error(`Timeout: ${operation} exceeded ${timeoutMs}ms`))
-      }, timeoutMs)
-    })
-
-    try {
-      const result = await Promise.race([promise, timeoutPromise])
-      clearTimeout(timeoutId!)
-      return result
-    } catch (error) {
-      clearTimeout(timeoutId!)
-      throw error
     }
   }
 

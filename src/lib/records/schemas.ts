@@ -69,33 +69,13 @@ export const RecordTargetTypeEnum = z.enum([
 ]);
 export type RecordTargetType = z.infer<typeof RecordTargetTypeEnum>;
 
-const optionalDateString = z
-  .string()
-  .trim()
-  .nullable()
-  .optional()
-  .transform((val) => {
-    if (val === undefined) return undefined;
-    if (!val) return null;
-    const parsed = new Date(val);
-    return isNaN(parsed.getTime()) ? null : parsed;
-  });
-
-const requiredDateString = z
-  .string()
-  .trim()
-  .min(1, 'Date is required')
-  .transform((val, ctx) => {
-    const parsed = new Date(val);
-    if (isNaN(parsed.getTime())) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'Invalid date format',
-      });
-      return z.NEVER;
-    }
-    return parsed;
-  });
+// Validate calendar components before Date can normalize February 30 to March.
+const requiredDateString = z.string().trim()
+  .pipe(z.union([z.iso.date(), z.iso.datetime({ offset: true })]))
+  .transform(value => new Date(value));
+const optionalDateString = z.union([
+  requiredDateString, z.string().trim().length(0).transform(() => null),
+]).nullable().optional();
 
 const optionalTrimmedString = z
   .string()
@@ -107,13 +87,12 @@ const optionalTrimmedString = z
     return v && v.length > 0 ? v : null;
   });
 
-const currencyField = z
-  .string()
-  .trim()
-  .min(1)
-  .max(10)
-  .default('USD')
-  .transform((v) => v.toUpperCase());
+const currencyCode = z.string().trim().regex(/^[a-z]{3}$/i, 'Use a three-letter currency code').toUpperCase();
+// Coercing null, whitespace or false with Number() would invent a zero charge.
+const recordAmount = z.union([
+  z.number(),
+  z.string().trim().regex(/^(?:\d+(?:\.\d*)?|\.\d+)$/, 'Enter a decimal amount').transform(Number),
+]).pipe(z.number().finite().min(0));
 
 // =============================================================================
 // A. SUBSCRIPTIONS
@@ -121,8 +100,8 @@ const currencyField = z
 export const CreateSubscriptionSchema = z.object({
   name: z.string().trim().min(1, 'Subscription name is required').max(160),
   provider: z.string().trim().min(1, 'Provider is required').max(160),
-  price: z.coerce.number().min(0, 'Price must be non-negative'),
-  currency: currencyField,
+  price: recordAmount,
+  currency: currencyCode,
   billingFrequency: BillingFrequencyEnum.default('MONTHLY'),
   nextPaymentDate: optionalDateString,
   startDate: optionalDateString,
@@ -134,8 +113,8 @@ export const CreateSubscriptionSchema = z.object({
 export const UpdateSubscriptionSchema = z.object({
   name: z.string().trim().min(1).max(160).optional(),
   provider: z.string().trim().min(1).max(160).optional(),
-  price: z.coerce.number().min(0).optional(),
-  currency: z.string().trim().min(1).max(10).transform((v) => v.toUpperCase()).optional(),
+  price: recordAmount.optional(),
+  currency: currencyCode.optional(),
   billingFrequency: BillingFrequencyEnum.optional(),
   nextPaymentDate: optionalDateString,
   startDate: optionalDateString,
@@ -147,29 +126,40 @@ export const UpdateSubscriptionSchema = z.object({
 // =============================================================================
 // B. BILLS
 // =============================================================================
+function consistentPayment(data: { paymentStatus?: string; paidAt?: Date | null }) {
+  if (data.paidAt === undefined) return true;
+  if (data.paidAt === null) return data.paymentStatus !== 'PAID';
+  return data.paymentStatus === 'PAID';
+}
+
+const paymentIssue = { path: ['paidAt'], message: 'A payment date requires PAID status. Omit the date to mark paid now.' };
+
 export const CreateBillSchema = z.object({
   provider: z.string().trim().min(1, 'Provider is required').max(160),
-  amount: z.coerce.number().min(0, 'Amount must be non-negative'),
-  currency: currencyField,
+  amount: recordAmount,
+  currency: currencyCode,
   dueDate: requiredDateString,
   billingFrequency: BillingFrequencyEnum.default('MONTHLY'),
   paymentStatus: BillPaymentStatusEnum.default('UPCOMING'),
   paidAt: optionalDateString,
   notes: optionalTrimmedString,
   documentIds: z.array(z.string().min(1)).optional().default([]),
-});
+}).refine(consistentPayment, paymentIssue);
 
-export const UpdateBillSchema = z.object({
+const billUpdateFields = z.object({
   provider: z.string().trim().min(1).max(160).optional(),
-  amount: z.coerce.number().min(0).optional(),
-  currency: z.string().trim().min(1).max(10).transform((v) => v.toUpperCase()).optional(),
-  dueDate: optionalDateString,
+  amount: recordAmount.optional(),
+  currency: currencyCode.optional(),
+  dueDate: requiredDateString.optional(),
   billingFrequency: BillingFrequencyEnum.optional(),
   paymentStatus: BillPaymentStatusEnum.optional(),
   paidAt: optionalDateString,
   notes: optionalTrimmedString,
   documentIds: z.array(z.string().min(1)).optional(),
 });
+export const UpdateBillSchema = billUpdateFields.refine(consistentPayment, paymentIssue);
+export const AssistantBillUpdateSchema = billUpdateFields.omit({ documentIds: true }).strict()
+  .refine(consistentPayment, paymentIssue);
 
 // =============================================================================
 // C. WARRANTIES
@@ -203,9 +193,9 @@ export const CreateAssetSchema = z.object({
   description: optionalTrimmedString,
   identifier: optionalTrimmedString,
   purchaseDate: optionalDateString,
-  purchasePrice: z.coerce.number().min(0).nullable().optional(),
-  estimatedValue: z.coerce.number().min(0).nullable().optional(),
-  currency: currencyField,
+  purchasePrice: recordAmount.nullable().optional(),
+  estimatedValue: recordAmount.nullable().optional(),
+  currency: currencyCode,
   warrantyId: optionalTrimmedString,
   receiptDocumentId: optionalTrimmedString,
   notes: optionalTrimmedString,
@@ -217,9 +207,9 @@ export const UpdateAssetSchema = z.object({
   description: optionalTrimmedString,
   identifier: optionalTrimmedString,
   purchaseDate: optionalDateString,
-  purchasePrice: z.coerce.number().min(0).nullable().optional(),
-  estimatedValue: z.coerce.number().min(0).nullable().optional(),
-  currency: z.string().trim().min(1).max(10).transform((v) => v.toUpperCase()).optional(),
+  purchasePrice: recordAmount.nullable().optional(),
+  estimatedValue: recordAmount.nullable().optional(),
+  currency: currencyCode.optional(),
   warrantyId: optionalTrimmedString,
   receiptDocumentId: optionalTrimmedString,
   notes: optionalTrimmedString,
@@ -231,9 +221,9 @@ export const UpdateAssetSchema = z.object({
 export const ReminderChannelsSchema = z
   .object({
     inApp: z.boolean().default(true),
-    email: z.boolean().default(true),
+    email: z.boolean().default(false),
   })
-  .default({ inApp: true, email: true });
+  .default({ inApp: true, email: false });
 
 export const CreateImportantDateSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
@@ -255,7 +245,7 @@ export const CreateImportantDateSchema = z.object({
 
 export const UpdateImportantDateSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
-  dueDate: optionalDateString,
+  dueDate: requiredDateString.optional(),
   description: optionalTrimmedString,
   category: LifeCategoryEnum.optional(),
   status: ReminderStatusEnum.optional(),
@@ -263,7 +253,11 @@ export const UpdateImportantDateSchema = z.object({
   reminderLeadDays: z.coerce.number().int().min(0).max(365).optional(),
   isRecurring: z.boolean().optional(),
   recurrenceRule: optionalTrimmedString,
-  reminderChannels: ReminderChannelsSchema.optional(),
+  // Create defaults must never overwrite omitted preferences during an edit.
+  reminderChannels: z.strictObject({
+    inApp: z.boolean().optional(),
+    email: z.boolean().optional(),
+  }).refine(channels => Object.keys(channels).length > 0, 'Choose a channel to update').optional(),
   documentId: optionalTrimmedString,
   assetId: optionalTrimmedString,
   subscriptionId: optionalTrimmedString,
@@ -309,30 +303,7 @@ export type ConvertDocumentToRecordInput = z.infer<typeof ConvertDocumentToRecor
 // PURE DOMAIN UTILITIES (Unit-tested)
 // =============================================================================
 
-/**
- * Normalize recurring price into equivalent monthly spend.
- */
-export function normalizeMonthlyCost(price: number, frequency: BillingFrequency): number {
-  if (!Number.isFinite(price) || price < 0) return 0;
-  switch (frequency) {
-    case 'WEEKLY':
-      return Number(((price * 52) / 12).toFixed(2));
-    case 'BIWEEKLY':
-      return Number(((price * 26) / 12).toFixed(2));
-    case 'MONTHLY':
-      return Number(price.toFixed(2));
-    case 'QUARTERLY':
-      return Number((price / 3).toFixed(2));
-    case 'SEMI_ANNUAL':
-      return Number((price / 6).toFixed(2));
-    case 'ANNUAL':
-      return Number((price / 12).toFixed(2));
-    case 'ONE_TIME':
-      return 0;
-    default:
-      return Number(price.toFixed(2));
-  }
-}
+export { formatRecordCurrency, normalizeMonthlyCost } from './spending';
 
 /**
  * Deterministically compute warranty expiration date from purchaseDate + duration text
@@ -378,24 +349,6 @@ export function computeReminderDate(dueDate: Date, leadDays: number): Date {
 }
 
 /**
- * Format currency safely for display.
- */
-export function formatRecordCurrency(amount: number | null | undefined, currency = 'USD'): string {
-  if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—';
-  const code = (currency || 'USD').toUpperCase();
-  try {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: code,
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(amount);
-  } catch {
-    return `${code} ${amount.toFixed(2)}`;
-  }
-}
-
-/**
  * Suggest the best Personal Record target type from an approved document's classification.
  */
 export function suggestRecordTypeForDocument(intelligence?: ExtractedIntelligence | null): RecordTargetType {
@@ -423,8 +376,8 @@ export function buildRecordDraftFromIntelligence(
   const issuer = intelligence?.issuer?.value || intelligence?.vendor?.value || '';
   const vendor = intelligence?.vendor?.value || intelligence?.issuer?.value || '';
   const cleanDocName = doc.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
-  const amount = intelligence?.amount?.value ?? 0;
-  const currency = intelligence?.currency?.value || 'USD';
+  const amount = intelligence?.amount?.value ?? '';
+  const currency = intelligence?.currency?.value || '';
   const documentDate = intelligence?.documentDate?.value || '';
   const dueDate = intelligence?.dueDate?.value || intelligence?.renewalDate?.value || '';
   const expirationDate = intelligence?.expirationDate?.value || '';
@@ -491,8 +444,7 @@ export function buildRecordDraftFromIntelligence(
           ? 'RECEIPTS_WARRANTIES'
           : 'PROPERTY_VEHICLE',
         purchaseDate: documentDate || '',
-        purchasePrice: amount > 0 ? amount : '',
-        estimatedValue: amount > 0 ? amount : '',
+        purchasePrice: amount,
         currency,
         identifier: intelligence?.policyNumber?.value || intelligence?.invoiceNumber?.value || '',
         receiptDocumentId: doc.id,

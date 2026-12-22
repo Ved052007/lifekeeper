@@ -1,16 +1,18 @@
+import { deadlineLabel } from '@/lib/reminders/calendar';
 import { isDeepStrictEqual } from 'node:util';
 import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
+import { deadlineId, inactivePaymentLinks, inactivePaymentDays } from '@/lib/reminders/deadlines';
 import { processingTransaction } from '@/lib/documents/processing-state';
-import { CreateImportantDateSchema, UpdateAssetSchema, UpdateBillSchema, UpdateImportantDateSchema,
+import { CreateImportantDateSchema, UpdateAssetSchema, AssistantBillUpdateSchema, UpdateImportantDateSchema,
   UpdateSubscriptionSchema, UpdateWarrantySchema } from '@/lib/records/schemas';
 import { createImportantDate, updateAsset, updateBill, updateImportantDate,
   updateSubscription, updateWarranty } from '@/lib/records/service';
 import { canWriteRecords } from '@/lib/security/access-policy';
 import type { PendingConfirmation, RecordCitation } from './types';
 
-type Actor = { organizationId: string; userId: string };
+type Actor = { organizationId: string; userId: string; timeZone?: string | null };
 type Db = Prisma.TransactionClient;
 type ToolName = PendingConfirmation['toolName'];
 
@@ -23,6 +25,7 @@ const recordId = z.string().trim().min(1).max(128);
 const confirmationId = z.string().uuid();
 const reminderArguments = CreateImportantDateSchema.pick({ title: true, category: true, priority: true,
   documentId: true, subscriptionId: true, billId: true, warrantyId: true, assetId: true }).extend({
+  deadlineKind: z.enum(['due_date', 'renewal_date', 'expiration_date']).optional(),
   dueDate: z.string().datetime({ offset: true }), notes: z.string().trim().min(1).max(2000).optional(),
 }).strict();
 const remindersBatchArguments = z.object({
@@ -32,7 +35,7 @@ const reminderUpdates = UpdateImportantDateSchema.omit({ reminderChannels: true,
   subscriptionId: true, billId: true, warrantyId: true }).strict();
 const recordArguments = z.discriminatedUnion('recordType', [
   z.object({ id: recordId, recordType: z.literal('subscription'), updates: UpdateSubscriptionSchema.omit({ documentIds: true }).strict() }).strict(),
-  z.object({ id: recordId, recordType: z.literal('bill'), updates: UpdateBillSchema.omit({ documentIds: true }).strict() }).strict(),
+  z.object({ id: recordId, recordType: z.literal('bill'), updates: AssistantBillUpdateSchema }).strict(),
   z.object({ id: recordId, recordType: z.literal('warranty'), updates: UpdateWarrantySchema.omit({ receiptDocumentId: true }).strict() }).strict(),
   z.object({ id: recordId, recordType: z.literal('asset'), updates: UpdateAssetSchema.omit({ warrantyId: true, receiptDocumentId: true }).strict() }).strict(),
   z.object({ id: recordId, recordType: z.literal('reminder'), updates: reminderUpdates }).strict(),
@@ -64,7 +67,7 @@ async function readTarget(db: Db, organizationId: string, target: Target) {
   const where = { organizationId, id: target.id };
   const select = { updatedAt: true } as const;
   switch (target.kind) {
-    case 'document': return db.document.findFirst({ where: { ...where, deletedAt: null, workflowStatus: { not: 'ARCHIVED' } }, select: { ...select, name: true } });
+    case 'document': return db.document.findFirst({ where: { ...where, deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } }, select: { ...select, name: true } });
     case 'subscription': return db.personalSubscription.findFirst({ where, select: { ...select, name: true } });
     case 'bill': return db.personalBill.findFirst({ where, select: { ...select, provider: true } });
     case 'warranty': return db.personalWarranty.findFirst({ where, select: { ...select, product: true } });
@@ -87,13 +90,13 @@ function collectReminderTargets(data: z.infer<typeof reminderArguments>): Target
   });
 }
 
-function prepareArguments(toolName: ToolName, input: unknown) {
+function prepareArguments(toolName: ToolName, input: unknown, timeZone?: string | null) {
   if (toolName === 'create_reminder') {
     const reminder = reminderArguments.safeParse(input);
     if (!reminder.success) throw new AssistantIntentError(400, 'Invalid reminder details.');
     return { payload: jsonObject(reminder.data), targets: collectReminderTargets(reminder.data),
       title: `Create Reminder: "${reminder.data.title}"`,
-      description: `Due ${reminder.data.dueDate.slice(0, 10)} · ${reminder.data.category} · ${reminder.data.priority}` };
+      description: `Due ${deadlineLabel(new Date(reminder.data.dueDate), timeZone).toISOString().slice(0, 10)} · ${reminder.data.category} · ${reminder.data.priority}` };
   }
   if (toolName === 'create_reminders_batch') {
     const batch = remindersBatchArguments.safeParse(input);
@@ -106,7 +109,7 @@ function prepareArguments(toolName: ToolName, input: unknown) {
     }
     const preview = batch.data.reminders
       .slice(0, 3)
-      .map(r => `${r.title} (${r.dueDate.slice(0, 10)})`)
+      .map(r => `${r.title} (${deadlineLabel(new Date(r.dueDate), timeZone).toISOString().slice(0, 10)})`)
       .join(', ');
     const remaining = batch.data.reminders.length - 3;
     return {
@@ -129,7 +132,7 @@ function prepareArguments(toolName: ToolName, input: unknown) {
 }
 
 export async function prepareAssistantWrite(actor: Actor, toolName: ToolName, input: unknown): Promise<PendingConfirmation> {
-  const args = prepareArguments(toolName, input);
+  const args = prepareArguments(toolName, input, actor.timeZone);
   return processingTransaction(prisma, async (db: Db) => {
     await requireActor(db, actor);
     const revisions = [];
@@ -149,13 +152,29 @@ export async function prepareAssistantWrite(actor: Actor, toolName: ToolName, in
   });
 }
 
+async function createApprovedReminder(db: Db, actor: Actor, item: z.infer<typeof reminderArguments>) {
+  const { notes, deadlineKind, ...args } = item;
+  if (args.documentId && (deadlineKind === 'due_date' || deadlineKind === 'renewal_date')) {
+    const links = await db.document.findFirst({
+      where: { id: args.documentId, organizationId: actor.organizationId, deletedAt: null },
+      select: inactivePaymentLinks(actor.organizationId),
+    });
+    if (!links || inactivePaymentDays(links)[deadlineKind].includes(args.dueDate.slice(0, 10))) throw stale();
+  }
+  const id = deadlineKind && args.documentId
+    ? deadlineId(actor.organizationId, args.documentId, deadlineKind, args.dueDate.slice(0, 10))
+    : undefined;
+  return createImportantDate(actor.organizationId, actor.userId, CreateImportantDateSchema.parse({
+    ...args, description: notes, reminderChannels: { inApp: true, email: false },
+  }), db, id, { deadlineKind });
+}
+
 async function executeApproved(db: Db, actor: Actor, toolName: ToolName, payload: Prisma.JsonValue,
   revisions: z.infer<typeof revisionsSchema>): Promise<WriteResult> {
   const org = actor.organizationId;
   if (toolName === 'create_reminder') {
-    const { notes, ...args } = reminderArguments.parse(payload);
-    const row = await createImportantDate(org, actor.userId, CreateImportantDateSchema.parse({ ...args, description: notes }), db);
-    const summary = `Scheduled for ${row.dueDate.toISOString().slice(0, 10)}`;
+    const row = await createApprovedReminder(db, actor, reminderArguments.parse(payload));
+    const summary = `Scheduled for ${deadlineLabel(row.dueDate, actor.timeZone).toISOString().slice(0, 10)}`;
     const citation: RecordCitation = { type: 'record', recordType: 'reminder', recordId: row.id,
       title: row.title, subtitle: summary, url: `/reminders?id=${encodeURIComponent(row.id)}` };
     return { status: 'COMPLETED', citation, citations: [citation],
@@ -165,9 +184,8 @@ async function executeApproved(db: Db, actor: Actor, toolName: ToolName, payload
     const batch = remindersBatchArguments.parse(payload);
     const citations: RecordCitation[] = [];
     for (const item of batch.reminders) {
-      const { notes, ...args } = item;
-      const row = await createImportantDate(org, actor.userId, CreateImportantDateSchema.parse({ ...args, description: notes }), db);
-      const summary = `Scheduled for ${row.dueDate.toISOString().slice(0, 10)}`;
+      const row = await createApprovedReminder(db, actor, item);
+      const summary = `Scheduled for ${deadlineLabel(row.dueDate, actor.timeZone).toISOString().slice(0, 10)}`;
       citations.push({
         type: 'record',
         recordType: 'reminder',

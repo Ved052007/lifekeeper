@@ -1,3 +1,4 @@
+import type { Money } from '@/lib/records/spending';
 import type { ExtractedIntelligence } from '@/lib/ai/intelligence/types';
 
 export interface LinkedDocumentSummary {
@@ -144,9 +145,9 @@ export interface RecordsSummaryData {
     upcomingImportantDates: number;
   };
   metrics: {
-    monthlySubscriptionSpend: number;
-    unpaidBillsTotal: number;
-    totalAssetValue: number;
+    monthlySubscriptionSpend: Money[];
+    unpaidBillsTotal: Money[];
+    totalAssetValue: Money[];
   };
   vaultDocuments: LinkedDocumentSummary[];
   approvedDocuments: ApprovedDocumentOption[];
@@ -184,7 +185,7 @@ export function formatShortDate(iso?: string | null): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return d.toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 export function toDateInputValue(iso?: string | null): string {

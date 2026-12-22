@@ -1,5 +1,10 @@
 # Codebase map
 
+## Checkpoint 9 • Active paths
+
+User routes read current membership before accessing cached Clerk profile attributes. Profile writes recheck actor and active workspace. The assistant routes through orchestrator, scoped tools, retrieval and evidence revalidation. Confirmations use write-intents and transactional record services. Reminder edits share scheduling metadata across records and reminder APIs. Workers check run ownership before publishing state. See [local audit](FINAL_AUDIT.md). Earlier loop sections are historical.
+
+
 Loop 0 snapshot of the working tree on `main`, based on `b4aa5ef`. The baseline includes pre-existing staged and unstaged application edits. See [verification scope](VERIFICATION.md).
 
 ## Runtime and entry points
@@ -98,7 +103,7 @@ Reminder and insight decisions update the records that own those workflows. Inbo
 - `src/lib/security/request-body.ts` bounds JSON and multipart reads. `src/lib/rate-limit.ts` supports stable per-account limits across the Redis, PostgreSQL and bounded in-memory paths. Account export, evidence archive export, generic attachment upload and Vault chat use stable account identifiers.
 - `src/lib/ai/document-chat-context.ts` checks index excerpts against active recorded text and serializes document data separately from server instructions. The Vault chat client sends conversation text. The server selects source documents and excerpts. Detailed diagnostics require a configured platform administrator.
 
-## Loop 16 release audit
+## Earlier release release audit
 
 - `src/lib/audit/query-service.ts` resolves the signed-in account to the active local user and organization before audit detail, correlation, list, summary and export reads.
 - The platform allowlist in `src/lib/security/platform-admin.ts` gates global organization, vector, metrics and diagnostic operations. The hybrid search handler checks the caller's workspace and active document before calling the provider.

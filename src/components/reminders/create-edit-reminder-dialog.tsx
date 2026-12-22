@@ -1,5 +1,6 @@
 'use client';
 
+import { calendarDay, deadlineLabel } from '@/lib/reminders/calendar';
 import * as React from 'react';
 import {
   Dialog,
@@ -22,6 +23,7 @@ interface CreateEditReminderDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   reminder: ReminderItem | null;
+  timeZone?: string | null;
   initialDueDate?: string;
   emailAvailable?: boolean;
   vaultDocuments?: LinkedDocumentSummary[];
@@ -40,6 +42,7 @@ function getInitialRelated(reminder: ReminderItem | null): { type: 'NONE' | 'SUB
 
 function CreateEditReminderForm({
   reminder,
+  timeZone,
   initialDueDate,
   emailAvailable = false,
   vaultDocuments = [],
@@ -48,6 +51,7 @@ function CreateEditReminderForm({
   onClose,
 }: {
   reminder: ReminderItem | null;
+  timeZone?: string | null;
   initialDueDate?: string;
   emailAvailable?: boolean;
   vaultDocuments?: LinkedDocumentSummary[];
@@ -61,14 +65,17 @@ function CreateEditReminderForm({
   const [title, setTitle] = React.useState(reminder?.title || '');
   const [description, setDescription] = React.useState(reminder?.description || '');
   const [category, setCategory] = React.useState<ReminderCategory>(reminder?.category || 'CUSTOM');
+  const originalDay = reminder?.dueDate
+    ? deadlineLabel(new Date(reminder.dueDate), timeZone).toISOString().slice(0, 10)
+    : null;
   const [dueDate, setDueDate] = React.useState(() => {
-    if (reminder?.dueDate) return reminder.dueDate.split('T')[0];
+    if (originalDay) return originalDay;
     if (initialDueDate) return initialDueDate;
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    return tomorrow.toISOString().split('T')[0];
+    const tomorrow = calendarDay(new Date(), timeZone);
+    tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+    return tomorrow.toISOString().slice(0, 10);
   });
-  const [leadDays, setLeadDays] = React.useState(String(reminder?.reminderLeadDays ?? 7));
+  const [leadDays, setLeadDays] = React.useState(reminder ? String(reminder.reminderLeadDays ?? 7) : '');
   const [priority, setPriority] = React.useState<'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'>(reminder?.priority || 'MEDIUM');
   const [isRecurring, setIsRecurring] = React.useState(Boolean(reminder?.isRecurring));
   const [recurrenceRule, setRecurrenceRule] = React.useState<RecurrenceRule>((reminder?.recurrenceRule as RecurrenceRule) || 'MONTHLY');
@@ -107,8 +114,8 @@ function CreateEditReminderForm({
         title: title.trim(),
         description: description.trim() || (reminder?.description ? null : undefined),
         category,
-        dueDate: new Date(dueDate).toISOString(),
-        reminderLeadDays: parseInt(leadDays, 10) || 0,
+        dueDate: reminder && originalDay === dueDate ? reminder.dueDate : new Date(dueDate).toISOString(),
+        reminderLeadDays: leadDays === '' ? undefined : Number(leadDays),
         priority,
         isRecurring,
         recurrenceRule: isRecurring ? recurrenceRule : 'NONE',
@@ -232,6 +239,7 @@ function CreateEditReminderForm({
             onChange={(e) => setLeadDays(e.target.value)}
             className="w-full h-9 rounded-md border border-border bg-background px-3 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring text-foreground"
           >
+            {!isEditing && <option value="">Use saved notice window</option>}
             <option value="0">On due date (0 days before)</option>
             <option value="1">1 day before</option>
             <option value="2">2 days before</option>
@@ -431,6 +439,7 @@ export function CreateEditReminderDialog({
   open,
   onOpenChange,
   reminder,
+  timeZone,
   initialDueDate,
   emailAvailable = false,
   vaultDocuments = [],
@@ -463,6 +472,7 @@ export function CreateEditReminderDialog({
           <CreateEditReminderForm
             key={reminder ? reminder.id : 'new'}
             reminder={reminder}
+            timeZone={timeZone}
             initialDueDate={initialDueDate}
             emailAvailable={emailAvailable}
             vaultDocuments={vaultDocuments}

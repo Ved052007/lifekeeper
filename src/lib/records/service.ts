@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { nextReminderVersion } from '@/lib/reminders/types';
+import { jsonObject } from '@/lib/documents/processing-state';
 import {
   computeReminderDate,
   computeWarrantyExpiration,
@@ -907,7 +909,7 @@ export async function createImportantDate(
   data: z.infer<typeof CreateImportantDateSchema>,
   db: Prisma.TransactionClient = prisma,
   id?: string,
-  options?: RecordCreateOptions
+  options?: RecordCreateOptions & { deadlineKind?: 'due_date' | 'renewal_date' | 'expiration_date' }
 ) {
   const verifiedDocs = options?.verifiedDocumentIds;
   const verifiedRecs = options?.verifiedRecordIds;
@@ -938,6 +940,7 @@ export async function createImportantDate(
   return db.lifeReminder.create({
     data: {
       ...(id ? { id } : {}),
+      ...(options?.deadlineKind ? { extractedMetadata: { deadlineKind: options.deadlineKind } } : {}),
       organizationId,
       userId,
       title: data.title,
@@ -946,7 +949,7 @@ export async function createImportantDate(
       dueDate: data.dueDate,
       reminderDate,
       reminderLeadDays: data.reminderLeadDays ?? 7,
-      reminderChannels: data.reminderChannels ?? { inApp: true, email: true },
+      reminderChannels: data.reminderChannels ?? { inApp: true, email: false },
       status: data.status,
       priority: data.priority,
       isRecurring: data.isRecurring ?? false,
@@ -976,7 +979,7 @@ export async function updateImportantDate(
   const where = recordUpdateWhere(organizationId, id, expectedUpdatedAt);
   const existing = await db.lifeReminder.findFirst({
     where,
-    select: { id: true, dueDate: true, reminderLeadDays: true },
+    select: { id: true, dueDate: true, reminderLeadDays: true, reminderChannels: true, updatedAt: true, extractedMetadata: true },
   });
   if (!existing) return null;
 
@@ -1004,18 +1007,26 @@ export async function updateImportantDate(
 
   const effectiveDueDate = data.dueDate ?? existing.dueDate;
   const effectiveLead = data.reminderLeadDays ?? existing.reminderLeadDays ?? 7;
-  const reminderDate = computeReminderDate(effectiveDueDate, effectiveLead);
+  const scheduleChanged = effectiveDueDate.getTime() !== existing.dueDate.getTime() ||
+    effectiveLead !== (existing.reminderLeadDays ?? 7);
 
+  const updatedAt = nextReminderVersion(existing.updatedAt);
   return db.lifeReminder.update({
-    where,
+    where: { ...where, updatedAt: existing.updatedAt },
     data: {
+      updatedAt,
       ...(data.title !== undefined ? { title: data.title } : {}),
       ...(data.description !== undefined ? { description: data.description } : {}),
       ...(data.category !== undefined ? { category: data.category } : {}),
       ...(data.dueDate !== undefined && data.dueDate !== null ? { dueDate: data.dueDate } : {}),
-      reminderDate,
+      ...(scheduleChanged ? {
+        reminderDate: computeReminderDate(effectiveDueDate, effectiveLead),
+        extractedMetadata: { ...jsonObject(existing.extractedMetadata), scheduleRevision: updatedAt.getTime() },
+      } : {}),
       ...(data.reminderLeadDays !== undefined ? { reminderLeadDays: data.reminderLeadDays } : {}),
-      ...(data.reminderChannels !== undefined ? { reminderChannels: data.reminderChannels } : {}),
+      ...(data.reminderChannels !== undefined ? {
+        reminderChannels: { ...jsonObject(existing.reminderChannels), ...data.reminderChannels },
+      } : {}),
       ...(data.status !== undefined
         ? {
             status: data.status,
@@ -1044,9 +1055,9 @@ export async function updateImportantDate(
 export async function deleteImportantDate(organizationId: string, id: string): Promise<boolean> {
   const existing = await prisma.lifeReminder.findFirst({
     where: { id, organizationId },
-    select: { id: true },
+    select: { id: true, updatedAt: true },
   });
   if (!existing) return false;
-  await prisma.lifeReminder.delete({ where: { id } });
+  await prisma.lifeReminder.delete({ where: { id, organizationId, updatedAt: existing.updatedAt } });
   return true;
 }

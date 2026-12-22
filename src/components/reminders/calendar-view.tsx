@@ -1,5 +1,6 @@
 'use client';
 
+import { calendarDay, deadlineLabel } from '@/lib/reminders/calendar';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -13,10 +14,12 @@ import {
 import {
   ReminderItem,
   CATEGORY_BADGE_STYLE,
+  isClosedReminder,
 } from './types';
 
 interface CalendarViewProps {
   items: ReminderItem[];
+  timeZone?: string | null;
   onSelectReminder: (item: ReminderItem) => void;
   onCreateOnDate?: (dateStr: string) => void;
   onComplete: (item: ReminderItem) => void;
@@ -25,16 +28,19 @@ interface CalendarViewProps {
 
 export function CalendarView({
   items,
+  timeZone,
   onSelectReminder,
   onCreateOnDate,
   onComplete,
   onSnooze,
 }: CalendarViewProps) {
-  const [currentDate, setCurrentDate] = React.useState(new Date());
+  const [selectedMonth, setCurrentDate] = React.useState<Date | null>(null);
+  const today = calendarDay(new Date(), timeZone);
+  const currentDate = selectedMonth ?? today;
   const [selectedDayStr, setSelectedDayStr] = React.useState<string | null>(null);
 
-  const year = currentDate.getFullYear();
-  const month = currentDate.getMonth();
+  const year = currentDate.getUTCFullYear();
+  const month = currentDate.getUTCMonth();
 
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -49,18 +55,17 @@ export function CalendarView({
   const prevMonthDays = new Date(year, month, 0).getDate();
 
   const handlePrevMonth = () => {
-    setCurrentDate(new Date(year, month - 1, 1));
+    setCurrentDate(new Date(Date.UTC(year, month - 1, 1)));
     setSelectedDayStr(null);
   };
 
   const handleNextMonth = () => {
-    setCurrentDate(new Date(year, month + 1, 1));
+    setCurrentDate(new Date(Date.UTC(year, month + 1, 1)));
     setSelectedDayStr(null);
   };
 
   const handleToday = () => {
-    const today = new Date();
-    setCurrentDate(today);
+    setCurrentDate(null);
     setSelectedDayStr(today.toISOString().split('T')[0]);
   };
 
@@ -68,16 +73,16 @@ export function CalendarView({
   const remindersByDate = React.useMemo(() => {
     const map = new Map<string, ReminderItem[]>();
     for (const item of items) {
-      const dateKey = item.dueDate ? item.dueDate.split('T')[0] : '';
+      const dateKey = item.dueDate ? deadlineLabel(new Date(item.dueDate), timeZone).toISOString().slice(0, 10) : '';
       if (!dateKey) continue;
       const list = map.get(dateKey) || [];
       list.push(item);
       map.set(dateKey, list);
     }
     return map;
-  }, [items]);
+  }, [items, timeZone]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = today.toISOString().split('T')[0];
 
   const selectedDayReminders = selectedDayStr ? remindersByDate.get(selectedDayStr) || [] : [];
 
@@ -200,7 +205,7 @@ export function CalendarView({
                         className={`text-[10px] px-1.5 py-0.5 rounded truncate font-medium border flex items-center gap-1 ${
                           isOverdue
                             ? 'bg-red-50 text-red-800 border-red-200'
-                            : item.status === 'COMPLETED'
+                            : isClosedReminder(item)
                             ? 'bg-stone-100 text-stone-500 line-through border-stone-200'
                             : `${catStyle.bg} ${catStyle.text} ${catStyle.border}`
                         }`}
@@ -287,7 +292,7 @@ export function CalendarView({
                     </div>
 
                     <div className="flex items-center gap-1.5 self-end sm:self-auto">
-                      {item.status !== 'COMPLETED' && (
+                      {!isClosedReminder(item) && (
                         <>
                           <Button
                             type="button"

@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { SubscriptionsPanel } from "@/components/records/subscriptions-panel"
 import { ConvertDocumentDialog } from "@/components/records/convert-document-dialog"
-import { formatRecordCurrency } from "@/lib/records/schemas"
+import { formatTotals } from "@/lib/records/spending"
 import {
   EMPTY_RECORDS_SUMMARY,
   useInvalidateRecordsSummary,
@@ -77,7 +77,7 @@ export default function SubscriptionsPage() {
             <CardContent className="p-5">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                  Active Services
+                  Active recurring plans
                 </span>
                 <div className="size-7 rounded-md bg-sage/60 text-forest flex items-center justify-center">
                   <CreditCard className="size-3.5" />
@@ -103,10 +103,10 @@ export default function SubscriptionsPage() {
                 </div>
               </div>
               <div className="font-serif text-3xl font-normal text-foreground mt-2 leading-none tabular-nums">
-                {formatRecordCurrency(summary.metrics.monthlySubscriptionSpend, "USD")}
+                {formatTotals(summary.metrics.monthlySubscriptionSpend)}
               </div>
               <p className="text-[11px] text-muted-foreground mt-1.5">
-                Normalized monthly recurring commitment
+                Excludes trials, paused, future and one-time plans.
               </p>
             </CardContent>
           </Card>

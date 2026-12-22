@@ -35,6 +35,7 @@ function NotificationPreferencesContent({
   const [dailySummaryEmail, setDailySummaryEmail] = React.useState(false);
 
   const [loading, setLoading] = React.useState(true);
+  const [loaded, setLoaded] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [savedSuccess, setSavedSuccess] = React.useState(false);
@@ -44,9 +45,12 @@ function NotificationPreferencesContent({
     const run = async () => {
       try {
         const res = await fetch('/api/v1/reminders/preferences');
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        if (!res.ok) throw new Error('Preferences unavailable');
         const data = await res.json();
-        if (!cancelled && data?.preferences) {
+        if (!data?.preferences) throw new Error('Preferences unavailable');
+        if (!cancelled) {
+          setLoaded(true);
           const p = data.preferences as NotificationPreferences;
           setInApp(p.inApp);
           setEmail(p.email);
@@ -58,7 +62,7 @@ function NotificationPreferencesContent({
           setDailySummaryEmail(Boolean(p.dailySummaryEmail));
         }
       } catch {
-        if (!cancelled) setError('Failed to load preferences');
+        if (!cancelled) setError('Could not load settings. Reopen this dialog to try again.');
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -71,6 +75,7 @@ function NotificationPreferencesContent({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!loaded || saving) return;
     setSaving(true);
     setError(null);
 
@@ -80,7 +85,7 @@ function NotificationPreferencesContent({
         email,
         push,
         sms,
-        defaultLeadDays: parseInt(defaultLeadDays, 10) || 7,
+        defaultLeadDays: Number(defaultLeadDays),
         digestTime,
         notifyOnOverdue,
         dailySummaryEmail,
@@ -132,7 +137,7 @@ function NotificationPreferencesContent({
             <BellRing className="size-4 text-forest" />
             <div>
               <div className="font-medium">In-App Alerts</div>
-              <div className="text-[11px] text-muted-foreground">Real-time SSE popover &amp; notification center</div>
+              <div className="text-[11px] text-muted-foreground">Show alerts in the notification center</div>
             </div>
           </div>
           <input
@@ -148,7 +153,7 @@ function NotificationPreferencesContent({
             <Mail className="size-4 text-forest" />
             <div>
               <div className="font-medium">Email Notifications</div>
-              <div className="text-[11px] text-muted-foreground">Delivered to your account primary email</div>
+              <div className="text-[11px] text-muted-foreground">Allow email for reminders with email selected</div>
             </div>
           </div>
           <input
@@ -164,11 +169,12 @@ function NotificationPreferencesContent({
             <Smartphone className="size-4 text-forest" />
             <div>
               <div className="font-medium">Mobile Push Notifications</div>
-              <div className="text-[11px] text-muted-foreground">Device push alerts when supported</div>
+              <div className="text-[11px] text-muted-foreground">Push delivery is currently unavailable</div>
             </div>
           </div>
           <input
             type="checkbox"
+            disabled
             checked={push}
             onChange={(e) => setPush(e.target.checked)}
             className="rounded border-border text-forest focus:ring-forest"
@@ -186,6 +192,7 @@ function NotificationPreferencesContent({
             onChange={(e) => setDefaultLeadDays(e.target.value)}
             className="w-full h-9 rounded-md border border-border bg-background px-3 text-xs text-foreground"
           >
+            <option value="0">On the due date</option>
             <option value="1">1 day before</option>
             <option value="3">3 days before</option>
             <option value="7">7 days before (1 week)</option>
@@ -196,9 +203,10 @@ function NotificationPreferencesContent({
 
         <div>
           <label className="block text-xs font-medium text-foreground mb-1">
-            Digest Delivery Time
+            Digest time (delivery unavailable)
           </label>
           <Input
+            disabled
             type="time"
             value={digestTime}
             onChange={(e) => setDigestTime(e.target.value)}
@@ -215,7 +223,7 @@ function NotificationPreferencesContent({
           className="rounded border-border text-forest focus:ring-forest"
         />
         <span className="text-muted-foreground">
-          Send immediate alert escalation when a deadline passes overdue
+          Notify me when a reminder becomes overdue
         </span>
       </label>
 
@@ -232,7 +240,7 @@ function NotificationPreferencesContent({
         <Button
           type="submit"
           size="sm"
-          disabled={saving || loading}
+          disabled={saving || loading || !loaded}
           className="text-xs bg-forest hover:bg-forest/90 text-white"
         >
           {saving ? 'Saving...' : 'Save Settings'}

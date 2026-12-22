@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BillingFrequency } from '@/lib/records/schemas';
+import { currencyTotals, formatRecordCurrency } from '@/lib/records/spending';
 import { expiryDateTerms, recordedDate as datedField, recordedField as field } from '@/lib/documents/recorded-terms';
 import type { Evidence, Finding } from './contracts';
 import { policyTerms, samePolicy } from '@/lib/documents/policy-terms';
@@ -44,9 +45,13 @@ const periods: Partial<Record<BillingFrequency, [number, number]>> = {
 
 function billFindings(bills: Bill[], today: string) {
   const results: Finding[] = [];
-  const known = bills.filter(bill => bill.paymentStatus !== 'CANCELLED' && normalized(bill.provider));
+  const known = bills.filter(bill => bill.paymentStatus !== 'CANCELLED' && normalized(bill.provider))
+    .flatMap(bill => {
+      const total = currencyTotals([bill])[0];
+      return total.amount == null ? [] : [{ ...bill, currency: total.currency, amount: total.amount }];
+    });
   const vendorKey = (bill: Bill) => JSON.stringify([bill.userId, normalized(bill.provider), bill.currency]);
-  const priority = (bill: Bill) => bill.amount.toFixed(2) + ' ' + bill.currency;
+  const priority = (bill: Bill) => formatRecordCurrency(bill.amount, bill.currency);
   for (const series of group(known, bill => JSON.stringify([vendorKey(bill), bill.billingFrequency]))) {
     const cadence = periods[series[0].billingFrequency];
     const recent = [...series].sort((a, b) => b.dueDate.getTime() - a.dueDate.getTime());
@@ -56,7 +61,7 @@ function billFindings(bills: Bill[], today: string) {
     const previousDate = isoDay(previous.dueDate);
     const elapsed = dayIndex(currentDate) - dayIndex(previousDate);
     if (elapsed < cadence[0] || elapsed > cadence[1] || dayIndex(currentDate) < dayIndex(today) - 60 ||
-      current.amount - previous.amount < 0.01 || recent.slice(2).some(bill => isoDay(bill.dueDate) === previousDate)) continue;
+      current.amount <= previous.amount || recent.slice(2).some(bill => isoDay(bill.dueDate) === previousDate)) continue;
     results.push({
       kind: 'increase', title: 'Possible recurring expense increase', date: currentDate, certainty: 'Possible match',
       explanation: 'The latest two bills from this provider have the same currency and billing interval. The newer recorded amount is higher.',
@@ -181,10 +186,13 @@ export function detectInsights(input: ScanInput, now: Date) {
   }
 
   const benefits = input.documents.flatMap(doc => {
-    const stated = doc.policy && field(doc.text, 'benefits?|included benefit');
+    // Overlap requires an asset shared by two policies. Skip unrelated text scans.
+    if (!doc.policy || !doc.assetIds.length) return [];
+    const stated = field(doc.text, 'benefits?|included benefit');
+    if (!stated) return [];
     const expiry = expiries.get(doc.id);
     const effective = datedField(doc.text, 'effective date|coverage start');
-    if (!stated || (expiry && expiry.value < today) || (effective && effective.value > today)) return [];
+    if ((expiry && expiry.value < today) || (effective && effective.value > today)) return [];
     const identity = policyTerms(doc.text);
     return doc.assetIds.map(asset => ({ asset, doc, stated, identity }));
   });

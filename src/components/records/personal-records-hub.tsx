@@ -16,7 +16,8 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
-import { formatRecordCurrency, type RecordTargetType } from '@/lib/records/schemas'
+import { formatTotals } from '@/lib/records/spending'
+import type { RecordTargetType } from '@/lib/records/schemas'
 import {
   EMPTY_RECORDS_SUMMARY,
   useInvalidateRecordsSummary,
@@ -114,13 +115,13 @@ export function PersonalRecordsHub({ timeline }: { timeline?: React.ReactNode })
           {[
             ["Assets", summary.counts.assets],
             ["Expiring warranties", summary.counts.expiringWarranties],
-            ["Unpaid bills", formatRecordCurrency(summary.metrics.unpaidBillsTotal)],
-            ["Monthly subscriptions", formatRecordCurrency(summary.metrics.monthlySubscriptionSpend)],
+            ["Unpaid bills", formatTotals(summary.metrics.unpaidBillsTotal)],
+            ["Monthly subscriptions", formatTotals(summary.metrics.monthlySubscriptionSpend)],
             ["Upcoming dates", summary.counts.upcomingImportantDates],
           ].map(([label, value]) => (
             <div key={label} className="space-y-2 px-4 py-3 last:col-span-2 xl:last:col-span-1">
               <dt className="text-sm text-muted-foreground">{label}</dt>
-              <dd className="font-serif text-xl tabular-nums">{value}</dd>
+              <dd className="font-serif text-xl tabular-nums break-words">{value}</dd>
             </div>
           ))}
         </dl>

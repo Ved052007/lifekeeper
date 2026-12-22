@@ -52,14 +52,19 @@ export const ProfileUpdateSchema = z
   })
   .passthrough();
 
-export const UserUpdateSchema = z
-  .object({
-    firstName: z.string().optional().nullable(),
-    lastName: z.string().optional().nullable(),
-    timezone: z.string().optional().nullable(),
-    emailOptIn: z.boolean().optional(),
-  })
-  .passthrough();
+export const UserUpdateSchema = z.strictObject({
+  firstName: z.string().trim().min(1).max(200).optional().nullable(),
+  lastName: z.string().trim().min(1).max(200).optional().nullable(),
+  timezone: z.string().trim().min(1).max(128).refine(zone => {
+    try {
+      new Intl.DateTimeFormat('en', { timeZone: zone });
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Unknown timezone').optional().nullable(),
+  emailOptIn: z.boolean().optional(),
+}).refine(value => Object.keys(value).length > 0, 'No preferences supplied');
 
 export function createValidationError(error: z.ZodError) {
   return {

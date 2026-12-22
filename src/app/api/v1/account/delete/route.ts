@@ -173,7 +173,6 @@ export async function POST(request: NextRequest) {
     });
 
   } catch (error) {
-    console.error('Error processing account deletion:', error);
     
     if (error instanceof z.ZodError) {
       return createErrorResponse(
@@ -296,7 +295,6 @@ export async function GET() {
     });
 
   } catch (error) {
-    console.error('Error fetching account deletion status:', error);
     return handleApiError(error);
   }
 }

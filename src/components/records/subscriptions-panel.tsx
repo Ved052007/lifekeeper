@@ -249,7 +249,7 @@ export function SubscriptionsPanel({
         name: name.trim(),
         provider: provider.trim(),
         price: Number(price || 0),
-        currency: currency.trim().toUpperCase() || 'USD',
+        currency: currency.trim().toUpperCase(),
         billingFrequency,
         nextPaymentDate: nextPaymentDate || null,
         startDate: startDate || null,
@@ -437,7 +437,7 @@ export function SubscriptionsPanel({
                         <td className="py-3 px-4 font-mono font-medium text-foreground">
                           {formatRecordCurrency(item.price, item.currency)}
                           <div className="text-[10px] font-sans text-muted-foreground">
-                            ~{formatRecordCurrency(normalizeMonthlyCost(item.price, item.billingFrequency as BillingFrequency), item.currency)}/mo
+                            ~{formatRecordCurrency(normalizeMonthlyCost(item.price, item.billingFrequency as BillingFrequency, item.currency), item.currency)}/mo
                           </div>
                         </td>
                         <td className="py-3 px-4 hidden sm:table-cell text-muted-foreground">
@@ -544,9 +544,9 @@ export function SubscriptionsPanel({
                 { label: 'Price', value: formatRecordCurrency(selected.price, selected.currency) },
                 { label: 'Billing Frequency', value: FREQUENCY_LABELS[selected.billingFrequency] || selected.billingFrequency },
                 {
-                  label: 'Monthly Equivalent',
+                  label: 'Monthly equivalent at listed price',
                   value: formatRecordCurrency(
-                    normalizeMonthlyCost(selected.price, selected.billingFrequency as BillingFrequency),
+                    normalizeMonthlyCost(selected.price, selected.billingFrequency as BillingFrequency, selected.currency),
                     selected.currency
                   ),
                 },
@@ -592,7 +592,7 @@ export function SubscriptionsPanel({
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Price *</label>
-                <Input required type="number" step="0.01" min="0" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="9.99" className="h-9 text-xs" />
+                <Input required type="number" step="any" min="0" value={price} onChange={(e) => setPrice(e.target.value)} placeholder="9.99" className="h-9 text-xs" />
               </div>
               <div className="space-y-1">
                 <label className="text-xs font-medium">Currency</label>

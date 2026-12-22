@@ -1,3 +1,4 @@
+import { alertReached, deadlineLabel, deadlineFilter, deadlinePassed } from '@/lib/reminders/calendar';
 /**
  * Lifekeeper AI Life Assistant - Safe AI Tools Engine
  *
@@ -5,13 +6,17 @@
  * argument validation, and two-phase user confirmation for modifications.
  */
 
+import { inactivePaymentLinks, inactivePaymentDays, actionableReminders, deadlineId, documentReminderFields, documentReminderIndex, deadlineDay as parseLooseCalendarDate } from '@/lib/reminders/deadlines';
+import { activeEvidence } from '@/lib/documents/policy-versions';
+import { evidenceStatus, loadCurrentEvidence } from '@/lib/documents/vault-evidence-source';
+import { jsonObject } from '@/lib/documents/processing-state';
+import { searchVault } from './search';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { mapClassificationToLifeCategory } from '@/lib/ai/intelligence/approval-service';
 import type { DocumentClassification } from '@/lib/ai/intelligence/types';
-import { recordedDate, expiryDateTerms } from '@/lib/documents/recorded-terms';
+import { expiryDateTerms } from '@/lib/documents/recorded-terms';
 import type {
-  DocumentCitation,
   RecordCitation,
   RecordType,
   SearchDocumentsArgs,
@@ -20,12 +25,14 @@ import type {
   CalculateSubscriptionSpendingArgs,
   SuggestReminderArgs,
 } from './types';
-import { normalizeMonthlyCost, type LifeCategoryValue } from '@/lib/records/schemas';
+import { formatRecordCurrency, normalizeMonthlyCost, recurringSpend, recurringWhere } from '@/lib/records/spending';
+import { type LifeCategoryValue } from '@/lib/records/schemas';
 
 export interface AssistantSecurityContext {
   organizationId: string;
   userId: string;
   role?: string;
+  timeZone?: string | null;
 }
 
 // ============================================================================
@@ -45,7 +52,11 @@ export const FORBIDDEN_OPERATIONS = [
 ] as const;
 
 export function checkForbiddenOperation(action: string): { isForbidden: boolean; reason?: string } {
-  const normalized = action.toLowerCase();
+  const normalized = action.trim().toLowerCase();
+  // Read-only questions and reminder titles can mention a payment or cancellation.
+  // Actual writes still require an allowlisted, server-persisted intent.
+  if (/^(?:what|where|when|which|why|how (?:much|many)|show|list|find|remind me to)\b/.test(normalized) &&
+    !/\b(?:then|and|please)\s+(?:pay|cancel|delete|transfer|remove)\b/.test(normalized)) return { isForbidden: false };
   if (
     normalized.includes('delete') ||
     normalized.includes('remove') ||
@@ -88,7 +99,7 @@ export function checkForbiddenOperation(action: string): { isForbidden: boolean;
 // ============================================================================
 
 export const searchDocumentsSchema = z.object({
-  query: z.string().min(1).max(500),
+  query: z.string().trim().min(1).max(10000),
   limit: z.number().int().min(1).max(25).optional().default(10),
   category: z.string().optional(),
 });
@@ -101,11 +112,11 @@ export const searchRecordsSchema = z.object({
 
 export const getUpcomingRemindersSchema = z.object({
   daysAhead: z.number().int().min(1).max(365).optional().default(30),
-  status: z.enum(['all', 'UPCOMING', 'SNOOZED', 'OVERDUE', 'COMPLETED']).optional().default('all'),
+  status: z.enum(['all', 'UPCOMING', 'SNOOZED', 'OVERDUE', 'COMPLETED', 'DISMISSED']).optional().default('all'),
 });
 
 export const calculateSubscriptionSpendingSchema = z.object({
-  currency: z.string().optional().default('USD'),
+  currency: z.string().trim().regex(/^[a-z]{3}$/i).toUpperCase().optional(),
 });
 
 export const suggestReminderSchema = z.object({
@@ -169,58 +180,6 @@ function readIntelField(intel: Record<string, any> | undefined, field: string): 
   return entry ?? null;
 }
 
-function formatDocumentExcerpt(doc: any, words: string[]): string {
-  const intel = doc.analysis?.intelligence as Record<string, any> | undefined;
-  const parts: string[] = [];
-
-  if (intel) {
-    const classification = readIntelField(intel, 'classification');
-    const vendor = readIntelField(intel, 'vendor') || readIntelField(intel, 'issuer');
-    const amount = readIntelField(intel, 'amount');
-    const currency = readIntelField(intel, 'currency') || '';
-    const dueDate = readIntelField(intel, 'dueDate');
-    const expirationDate = readIntelField(intel, 'expirationDate');
-    const renewal = readIntelField(intel, 'renewalDate');
-    const meta = [
-      classification ? `Classification: ${classification}` : null,
-      vendor ? `Provider: ${vendor}` : null,
-      amount !== null && amount !== undefined ? `Amount: ${currency ? `${currency} ` : ''}${amount}` : null,
-      dueDate ? `Due: ${dueDate}` : null,
-      renewal ? `Renewal: ${renewal}` : null,
-      expirationDate ? `Expires: ${expirationDate}` : null,
-    ].filter(Boolean);
-    if (meta.length > 0) parts.push(meta.join(' | '));
-  }
-
-  let bodySnippet = doc.summary || doc.description || '';
-  if (doc.extractedText && (!bodySnippet || words.length > 0)) {
-    const text = String(doc.extractedText);
-    if (!text.startsWith('%PDF-') && !text.includes('obj<</')) {
-      let bestPos = -1;
-      for (const w of words) {
-        const pos = text.toLowerCase().indexOf(w);
-        if (pos !== -1 && (bestPos === -1 || pos < bestPos)) {
-          bestPos = pos;
-        }
-      }
-      if (bestPos !== -1) {
-        const start = Math.max(0, bestPos - 60);
-        const end = Math.min(text.length, bestPos + 240);
-        bodySnippet = (start > 0 ? '...' : '') + text.slice(start, end).trim() + (end < text.length ? '...' : '');
-      } else if (!bodySnippet) {
-        bodySnippet = text.slice(0, 220).trim();
-      }
-    }
-  }
-
-  if (bodySnippet) parts.push(bodySnippet);
-  const procStatus = (doc.processing as { currentStatus?: string } | undefined)?.currentStatus;
-  if (parts.length === 0 && (procStatus === 'QUEUED' || procStatus === 'PROCESSING')) {
-    return 'Extraction pending';
-  }
-  return parts.join(' — ');
-}
-
 export interface ResolvedFolderScope {
   folderId: string | null | undefined;
   scopeLabel: string;
@@ -235,73 +194,40 @@ export async function resolveRequestedFolderScope(
     return { folderId: null, scopeLabel: 'Vault Root', isScoped: true };
   }
 
-  const folderModel = (
-    prisma as unknown as {
-      folder?: { findMany?: (args: Record<string, unknown>) => Promise<Array<{ id: string; name: string }>> };
-    }
-  ).folder;
-  if (typeof folderModel?.findMany === 'function') {
-    try {
-      const folders = (await folderModel.findMany({
-        where: { organizationId: context.organizationId, deletedAt: null },
-        select: { id: true, name: true },
-        take: 50,
-      })) as Array<{ id: string; name: string }>;
-      const qLower = query.toLowerCase();
-      const matched = folders.find((f) => {
-        const nameLower = f.name.trim().toLowerCase();
-        return nameLower.length >= 3 && qLower.includes(nameLower) && /\bfolder\b|\bfrom\b|\bin\b/i.test(qLower);
-      });
-      if (matched) {
-        return { folderId: matched.id, scopeLabel: matched.name, isScoped: true };
-      }
-    } catch {
-      // Ignore folder lookup failures safely
-    }
+  if (/\bfolder\b/i.test(query)) {
+    const folders = await prisma.folder.findMany({
+      where: { organizationId: context.organizationId, deletedAt: null },
+      select: { id: true, name: true },
+    });
+    const lowered = query.toLowerCase();
+    const matched = folders.filter(folder => {
+      const name = folder.name.trim().toLowerCase();
+      if (!name) return false;
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp('(?<![\\p{L}\\p{N}_])' + escaped + '(?![\\p{L}\\p{N}_])', 'u').test(lowered);
+    });
+    if (matched.length !== 1) throw new Error('Folder scope is missing or ambiguous');
+    return { folderId: matched[0].id, scopeLabel: matched[0].name, isScoped: true };
   }
 
   return { folderId: undefined, scopeLabel: 'All Vault Documents', isScoped: false };
 }
 
-function parseLooseCalendarDate(raw: string): string | null {
-  const cleaned = raw.trim().replace(/[.,;]+$/, '');
-  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
-    const d = new Date(`${cleaned}T00:00:00.000Z`);
-    return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === cleaned ? cleaned : null;
-  }
-  const slashMatch = cleaned.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (slashMatch) {
-    const month = Number(slashMatch[1]);
-    const day = Number(slashMatch[2]);
-    const year = Number(slashMatch[3]);
-    if (year < 1990 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) return null;
-    const utc = new Date(Date.UTC(year, month - 1, day));
-    if (utc.getUTCFullYear() !== year || utc.getUTCMonth() !== month - 1 || utc.getUTCDate() !== day) {
-      return null;
-    }
-    return utc.toISOString().slice(0, 10);
-  }
-  const hasExplicitYear = /\b(19|20)\d{2}\b/.test(cleaned);
-  if (!hasExplicitYear) return null;
-  const parsed = new Date(cleaned);
-  if (!Number.isFinite(parsed.getTime())) return null;
-  const year = parsed.getFullYear();
-  if (year < 1990 || year > 2100) return null;
-  const month = String(parsed.getMonth() + 1).padStart(2, '0');
-  const day = String(parsed.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
 function matchDateNearLabel(text: string, labelPattern: string): string | null {
   const re = new RegExp(
     `(?:${labelPattern})[\\t :]*(?:on|by)?[\\t :]*(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}\\/\\d{1,2}\\/\\d{4}|[A-Za-z]{3,9}\\s+\\d{1,2},?\\s+\\d{4})`,
-    'i'
+    'gi'
   );
-  const match = text.match(re);
-  return match?.[1] ? parseLooseCalendarDate(match[1]) : null;
+  let day: string | null = null;
+  for (const match of text.matchAll(re)) {
+    const candidate = parseLooseCalendarDate(match[1]);
+    if (!candidate || (day && candidate !== day)) return null;
+    day = candidate;
+  }
+  return day;
 }
 
-function extractFallbackDatesFromText(text: unknown): {
+export function extractFallbackDatesFromText(text: unknown): {
   dueDate: string | null;
   renewalDate: string | null;
   expirationDate: string | null;
@@ -309,103 +235,19 @@ function extractFallbackDatesFromText(text: unknown): {
   if (typeof text !== 'string' || !text.trim() || text.startsWith('%PDF-') || text.includes('obj<</')) {
     return { dueDate: null, renewalDate: null, expirationDate: null };
   }
-  const head = text.slice(0, 12000);
-  const recordedExp = recordedDate(head, expiryDateTerms)?.value ?? null;
   return {
-    dueDate:
-      recordedDate(head, 'due date|payment due(?: date)?|pay by')?.value ??
-      matchDateNearLabel(head, 'payment\\s+due|amount\\s+due\\s+(?:on|by)|due\\s+date|due\\s+by'),
-    renewalDate:
-      recordedDate(head, 'renewal date|next billing(?: date)?|renews(?: on)?')?.value ??
-      matchDateNearLabel(head, 'renewal\\s+date|renews\\s+(?:on)?|next\\s+billing\\s+date'),
-    expirationDate:
-      recordedExp ??
-      matchDateNearLabel(head, 'expir(?:y|ation)\\s+date|expires(?:\\s+on)?|valid\\s+until'),
+    dueDate: matchDateNearLabel(text, 'payment\\s+due(?:\\s+date)?|amount\\s+due\\s+(?:on|by)|due\\s+date|due\\s+by|pay\\s+by'),
+    renewalDate: matchDateNearLabel(text, 'renewal\\s+date|renews|next\\s+billing(?:\\s+date)?'),
+    expirationDate: matchDateNearLabel(text, expiryDateTerms),
   };
 }
 
 export async function executeSearchDocuments(
-  args: SearchDocumentsArgs & { folderId?: string | null },
+  args: SearchDocumentsArgs & { folderId?: string | null; signal?: AbortSignal; documentId?: string },
   context: AssistantSecurityContext
-): Promise<{
-  documents: Array<{
-    id: string;
-    name: string;
-    mimeType: string;
-    documentType?: string;
-    summary: string | null;
-    snippet: string;
-    score: number;
-    url: string;
-  }>;
-  citations: DocumentCitation[];
-}> {
+) {
   const validated = searchDocumentsSchema.parse(args);
-  const words = extractSearchTerms(validated.query);
-
-  // Multi-tenant database query: strictly scoped to caller's organizationId
-  const docs = await prisma.document.findMany({
-    where: {
-      organizationId: context.organizationId,
-      deletedAt: null,
-      ...(args.folderId !== undefined ? { folderId: args.folderId } : {}),
-      ...(words.length > 0
-        ? {
-            OR: [
-              ...words.map(w => ({ name: { contains: w, mode: 'insensitive' as const } })),
-              ...words.map(w => ({ summary: { contains: w, mode: 'insensitive' as const } })),
-              ...words.map(w => ({ description: { contains: w, mode: 'insensitive' as const } })),
-              ...words.map(w => ({ extractedText: { contains: w, mode: 'insensitive' as const } })),
-              ...words.map(w => ({ tags: { has: w } })),
-            ],
-          }
-        : {}),
-    },
-    select: {
-      id: true,
-      name: true,
-      mimeType: true,
-      documentType: true,
-      summary: true,
-      extractedText: true,
-      tags: true,
-      description: true,
-      processing: true,
-      analysis: true,
-      updatedAt: true,
-    },
-    take: validated.limit,
-    orderBy: { updatedAt: 'desc' },
-  });
-
-  const citations: DocumentCitation[] = [];
-  const documents = docs.map((doc, idx) => {
-    const snippet = formatDocumentExcerpt(doc, words);
-
-    const docCitation: DocumentCitation = {
-      type: 'document',
-      documentId: doc.id,
-      documentName: doc.name,
-      snippet: snippet || 'Document in vault',
-      pageNumber: 1,
-      score: 1.0 - idx * 0.05,
-      url: `/documents/${doc.id}`,
-    };
-    citations.push(docCitation);
-
-    return {
-      id: doc.id,
-      name: doc.name,
-      mimeType: doc.mimeType,
-      documentType: (doc as { documentType?: string }).documentType,
-      summary: doc.summary,
-      snippet: snippet || 'No summary available',
-      score: 1.0 - idx * 0.05,
-      url: `/documents/${doc.id}`,
-    };
-  });
-
-  return { documents, citations };
+  return searchVault(validated.query, context.organizationId, args.folderId, validated.limit, args.signal, args.documentId);
 }
 
 export interface VaultCatalogItem {
@@ -424,6 +266,7 @@ export interface VaultCatalogItem {
   excerpt: string;
   processingStatus: string;
   isSubscriptionCandidate: boolean;
+  inactiveDays?: ReturnType<typeof inactivePaymentDays>;
 }
 
 export interface VaultCatalogResult {
@@ -440,116 +283,102 @@ const SUBSCRIPTION_CUE_REGEX =
 
 export async function executeVaultCatalog(
   context: AssistantSecurityContext,
-  limit = 100,
+  limit = 1000,
   folderId?: string | null,
-  scopeLabel = 'All Vault Documents'
+  scopeLabel = 'All Vault Documents',
+  signal?: AbortSignal,
+  documentId?: string
 ): Promise<VaultCatalogResult> {
   const scopeWhere = {
-    organizationId: context.organizationId,
-    deletedAt: null,
+    organizationId: context.organizationId, ...activeEvidence,
+    ...(documentId ? { id: documentId } : {}),
     ...(folderId !== undefined ? { folderId } : {}),
   };
-  const docModel = prisma.document as unknown as {
-    findMany: typeof prisma.document.findMany;
-    count?: (args: { where: typeof scopeWhere }) => Promise<number>;
-  };
-
-  const [docs, exactCount] = await Promise.all([
-    docModel.findMany({
-      where: scopeWhere,
-      select: {
-        id: true,
-        name: true,
-        folderId: true,
-        documentType: true,
-        summary: true,
-        description: true,
-        extractedText: true,
-        tags: true,
-        processing: true,
-        analysis: true,
-      },
-      take: limit,
-      orderBy: { createdAt: 'desc' },
-    }),
-    typeof docModel.count === 'function'
-      ? docModel.count({ where: scopeWhere }).catch(() => null)
-      : Promise.resolve(null),
-  ]);
-
+  const exactCount = await prisma.document.count({ where: scopeWhere });
   let extractedCount = 0;
   let pendingCount = 0;
   let failedCount = 0;
-
-  const items: VaultCatalogItem[] = docs.map((doc: any) => {
-    const intel = doc.analysis?.intelligence as Record<string, any> | undefined;
-    const classification = (readIntelField(intel, 'classification') as string | null) ?? null;
-    const vendor =
-      (readIntelField(intel, 'vendor') as string | null) ??
-      (readIntelField(intel, 'issuer') as string | null) ??
-      null;
-    const rawAmount = readIntelField(intel, 'amount');
-    const amount = typeof rawAmount === 'number' ? rawAmount : null;
-    const currency = (readIntelField(intel, 'currency') as string | null) ?? null;
-    const fallbackDates = extractFallbackDatesFromText(doc.extractedText);
-    const dueDate =
-      parseLooseCalendarDate(String(readIntelField(intel, 'dueDate') ?? '')) ?? fallbackDates.dueDate;
-    const expirationDate =
-      parseLooseCalendarDate(String(readIntelField(intel, 'expirationDate') ?? '')) ??
-      fallbackDates.expirationDate;
-    const renewalDate =
-      parseLooseCalendarDate(String(readIntelField(intel, 'renewalDate') ?? '')) ??
-      fallbackDates.renewalDate;
-    const terms = Array.isArray(intel?.relevantTerms) ? intel.relevantTerms.join(' ') : '';
-    const procStatus =
-      ((doc.processing as { currentStatus?: string } | undefined)?.currentStatus) ||
-      (doc.extractedText ? 'COMPLETED' : 'QUEUED');
-
-    if (procStatus === 'COMPLETED' || (doc.extractedText && String(doc.extractedText).length > 0)) {
-      extractedCount += 1;
-    } else if (procStatus === 'FAILED') {
-      failedCount += 1;
-    } else {
-      pendingCount += 1;
+  const characterBudget = 16_000_000;
+  let processedChars = 0;
+  const items: VaultCatalogItem[] = [];
+  while (items.length < Math.min(limit, exactCount) && processedChars < characterBudget) {
+    signal?.throwIfAborted();
+    const after = items.at(-1)?.id;
+    const docs = await prisma.document.findMany({
+      where: { ...scopeWhere, ...(after ? { id: { gt: after } } : {}) },
+      select: { id: true, name: true, folderId: true, documentType: true, extractedText: true,
+        content: true, tags: true, processing: true, analysis: true, ...inactivePaymentLinks(context.organizationId) },
+      take: Math.min(32, limit - items.length, exactCount - items.length), orderBy: { id: 'asc' },
+    });
+    if (!docs.length) break;
+    // Stop before hashing or parsing a document that exceeds the remaining budget.
+    const batch = [];
+    for (const doc of docs) {
+      const length = doc.extractedText?.length ?? 0;
+      if (processedChars + length > characterBudget) break;
+      processedChars += length;
+      batch.push(doc);
     }
+    const current = new Set((await loadCurrentEvidence(context.organizationId, batch)).map(s => s.id));
+    for (const doc of batch) {
+      const procStatus = evidenceStatus(doc);
+      const ready = current.has(doc.id) && (procStatus === 'COMPLETED' || procStatus === 'PARTIAL');
+      if (ready) extractedCount++;
+      else if (['FAILED', 'CANCELLED', 'COMPLETED', 'PARTIAL'].includes(procStatus)) failedCount++;
+      else pendingCount++;
+      const text = ready ? doc.extractedText : null;
+      const intel = ready ? jsonObject(jsonObject(doc.analysis).intelligence) : {};
+      const classification = (readIntelField(intel, 'classification') as string | null) ?? null;
+      const vendor =
+        (readIntelField(intel, 'vendor') as string | null) ??
+        (readIntelField(intel, 'issuer') as string | null) ??
+        null;
+      const rawAmount = readIntelField(intel, 'amount');
+      const amount = typeof rawAmount === 'number' ? rawAmount : null;
+      const currency = (readIntelField(intel, 'currency') as string | null) ?? null;
+      // An approved blank date is an explicit decision. Parsing the old text
+      // again would resurface a deadline the reviewer deliberately removed.
+      const fallbackDates = extractFallbackDatesFromText(intel.reviewStatus === 'APPROVED' ? null : text);
+      const dueDate =
+        parseLooseCalendarDate(String(readIntelField(intel, 'dueDate') ?? '')) ?? fallbackDates.dueDate;
+      const expirationDate =
+        parseLooseCalendarDate(String(readIntelField(intel, 'expirationDate') ?? '')) ??
+        fallbackDates.expirationDate;
+      const renewalDate =
+        parseLooseCalendarDate(String(readIntelField(intel, 'renewalDate') ?? '')) ??
+        fallbackDates.renewalDate;
+      const terms = Array.isArray(intel?.relevantTerms) ? intel.relevantTerms.join(' ') : '';
+      const excerpt = text?.slice(0, 260) ?? '';
+      const searchable = [doc.name.replaceAll('_', ' '), doc.tags?.join(' '), terms, text].filter(Boolean).join(' ');
 
-    const excerpt = formatDocumentExcerpt(doc, []);
-    const searchable = [
-      doc.name,
-      doc.summary,
-      doc.description,
-      Array.isArray(doc.tags) ? doc.tags.join(' ') : '',
-      terms,
-      typeof doc.extractedText === 'string' ? doc.extractedText.slice(0, 4000) : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
+      const isSubscriptionCandidate =
+        ready && SUBSCRIPTION_CUE_REGEX.test(searchable) ||
+        Boolean(renewalDate && (classification === 'BILL' || classification === 'INVOICE' || classification === 'RECEIPT'));
 
-    const isSubscriptionCandidate =
-      SUBSCRIPTION_CUE_REGEX.test(searchable) ||
-      Boolean(renewalDate && (classification === 'BILL' || classification === 'INVOICE' || classification === 'RECEIPT'));
-
-    return {
-      id: doc.id,
-      name: doc.name,
-      folderId: (doc as { folderId?: string | null }).folderId ?? null,
-      documentType: doc.documentType || 'OTHER',
-      classification,
-      vendor,
-      amount,
-      currency,
-      dueDate,
-      expirationDate,
-      renewalDate,
-      summary: doc.summary ?? null,
-      excerpt: excerpt.slice(0, 260),
-      processingStatus: procStatus,
-      isSubscriptionCandidate,
-    };
-  });
+      items.push({
+        id: doc.id,
+        name: doc.name,
+        folderId: doc.folderId ?? null,
+        documentType: doc.documentType || 'OTHER',
+        classification,
+        vendor,
+        amount,
+        currency,
+        dueDate,
+        expirationDate,
+        renewalDate,
+        summary: null,
+        excerpt: excerpt.slice(0, 260),
+        processingStatus: procStatus,
+        isSubscriptionCandidate,
+        inactiveDays: inactivePaymentDays(doc),
+      });
+    }
+    if (batch.length < docs.length) break;
+  }
 
   return {
-    totalDocuments: exactCount ?? items.length,
+    totalDocuments: exactCount,
     extractedCount,
     pendingCount,
     failedCount,
@@ -607,12 +436,12 @@ export async function discoverDocumentReminderCandidates(
   for (const item of catalog.items) {
     const labelSubject = (item.vendor || item.name.replace(/\.[^/.]+$/, '')).trim();
     const category = mapDocCategoryFallback(item.documentType, item.classification);
-    const amountSuffix =
-      item.amount !== null ? ` (${item.currency ? `${item.currency} ` : ''}${item.amount})` : '';
+    const amountSuffix = item.amount != null && item.currency
+      ? ` (${formatRecordCurrency(item.amount, item.currency)})` : '';
     const baseNote = `From "${item.name}"${amountSuffix}${item.summary ? ` — ${item.summary}` : ''}`.slice(0, 1900);
 
     const pickPriority = (dateStr: string): 'HIGH' | 'MEDIUM' => {
-      const ts = new Date(`${dateStr}T09:00:00.000Z`).getTime();
+      const ts = new Date(`${dateStr}T00:00:00.000Z`).getTime();
       return ts - nowMs <= sevenDaysMs ? 'HIGH' : 'MEDIUM';
     };
 
@@ -623,10 +452,10 @@ export async function discoverDocumentReminderCandidates(
       item.isSubscriptionCandidate ||
       Boolean(item.dueDate);
 
-    if (item.dueDate) {
+    if (item.dueDate && !item.inactiveDays?.due_date.includes(item.dueDate)) {
       raw.push({
         title: `Pay ${labelSubject}${amountSuffix}`.slice(0, 200),
-        dueDate: `${item.dueDate}T09:00:00.000Z`,
+        dueDate: `${item.dueDate}T00:00:00.000Z`,
         category,
         priority: pickPriority(item.dueDate),
         documentId: item.id,
@@ -634,10 +463,11 @@ export async function discoverDocumentReminderCandidates(
         notes: baseNote,
         kind: 'due_date',
       });
-    } else if (item.renewalDate && (!billsOnly || isBillLikeDoc)) {
+    }
+    if (item.renewalDate && !item.inactiveDays?.renewal_date.includes(item.renewalDate) && (!billsOnly || isBillLikeDoc)) {
       raw.push({
         title: `Renew ${labelSubject}${amountSuffix}`.slice(0, 200),
-        dueDate: `${item.renewalDate}T09:00:00.000Z`,
+        dueDate: `${item.renewalDate}T00:00:00.000Z`,
         category,
         priority: pickPriority(item.renewalDate),
         documentId: item.id,
@@ -645,10 +475,11 @@ export async function discoverDocumentReminderCandidates(
         notes: baseNote,
         kind: 'renewal_date',
       });
-    } else if (item.expirationDate && !billsOnly) {
+    }
+    if (item.expirationDate && !billsOnly) {
       raw.push({
         title: `${labelSubject} expires`.slice(0, 200),
-        dueDate: `${item.expirationDate}T09:00:00.000Z`,
+        dueDate: `${item.expirationDate}T00:00:00.000Z`,
         category,
         priority: pickPriority(item.expirationDate),
         documentId: item.id,
@@ -663,46 +494,35 @@ export async function discoverDocumentReminderCandidates(
     return { candidates: [], skippedExistingCount: 0 };
   }
 
-  const reminderModel = (
-    prisma as unknown as {
-      lifeReminder?: {
-        findMany?: (args: Record<string, unknown>) => Promise<Array<{ documentId: string | null; dueDate: Date }>>;
-      };
-    }
-  ).lifeReminder;
-  const existingKeys = new Set<string>();
-  if (typeof reminderModel?.findMany === 'function') {
-    try {
-      const existing = (await reminderModel.findMany({
-        where: {
-          organizationId: context.organizationId,
-          documentId: { in: raw.map(c => c.documentId) },
-          status: { notIn: ['COMPLETED', 'DISMISSED'] },
-        },
-        select: { documentId: true, dueDate: true },
-      })) as Array<{ documentId: string | null; dueDate: Date }>;
-      for (const row of existing) {
-        if (row.documentId) {
-          existingKeys.add(`${row.documentId}:${row.dueDate.toISOString().slice(0, 10)}`);
-        }
-      }
-    } catch {
-      // Ignore if reminder dedupe lookup unavailable
-    }
-  }
+  const existing = await prisma.lifeReminder.findMany({
+    where: {
+      organizationId: context.organizationId,
+      OR: [
+        { documentId: { in: [...new Set(raw.map(c => c.documentId))] } },
+        { id: { in: raw.map(c => deadlineId(context.organizationId, c.documentId, c.kind, c.dueDate.slice(0, 10))) } },
+      ],
+    },
+    select: documentReminderFields,
+  });
+  const scheduled = documentReminderIndex(context.organizationId, existing);
+  const documents = new Map(catalog.items.map(item => [item.id, item]));
+  const existingKeys = new Set(existing.map(row =>
+    JSON.stringify([row.documentId, row.dueDate.toISOString().slice(0, 10), row.title])
+  ));
 
   const candidates: DiscoveredReminderCandidate[] = [];
   let skippedExistingCount = 0;
   for (const item of raw) {
-    const key = `${item.documentId}:${item.dueDate.slice(0, 10)}`;
-    if (existingKeys.has(key)) {
+    const key = JSON.stringify([item.documentId, item.dueDate.slice(0, 10), item.title]);
+    if (existingKeys.has(key) || scheduled(item.documentId, item.kind, item.dueDate.slice(0, 10), documents.get(item.documentId)!)) {
       skippedExistingCount += 1;
       continue;
     }
+    existingKeys.add(key);
     candidates.push(item);
   }
 
-  return { candidates: candidates.slice(0, 25), skippedExistingCount };
+  return { candidates: candidates.sort((a, b) => a.dueDate.localeCompare(b.dueDate)), skippedExistingCount };
 }
 
 // ============================================================================
@@ -737,6 +557,11 @@ export async function executeSearchRecords(
 
   const shouldQuery = (type: RecordType) => validated.type === 'all' || validated.type === type;
 
+  const receiptFields = { id: true, name: true, organizationId: true, deletedAt: true, workflowStatus: true } as const;
+  const visibleReceipt = (doc: { id: string; name: string; organizationId: string; deletedAt: Date | null; workflowStatus: string } | null) =>
+    doc && doc.organizationId === org && !doc.deletedAt && !['ARCHIVED', 'REJECTED'].includes(doc.workflowStatus)
+      ? { id: doc.id, name: doc.name } : null;
+
   // 1. Subscriptions
   if (shouldQuery('subscription')) {
     const subs = await prisma.personalSubscription.findMany({
@@ -752,7 +577,7 @@ export async function executeSearchRecords(
             }
           : {}),
       },
-      include: { documents: { select: { id: true, name: true } } },
+      include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
       take: validated.limit,
       orderBy: { updatedAt: 'desc' },
     });
@@ -761,7 +586,7 @@ export async function executeSearchRecords(
         type: 'subscription',
         id: sub.id,
         title: sub.name,
-        subtitle: `${sub.provider} • $${sub.price.toFixed(2)} / ${sub.billingFrequency.toLowerCase()}`,
+        subtitle: `${sub.provider} • ${formatRecordCurrency(sub.price, sub.currency)} / ${sub.billingFrequency.toLowerCase()}`,
         details: {
           provider: sub.provider,
           price: sub.price,
@@ -771,7 +596,7 @@ export async function executeSearchRecords(
           status: sub.status,
           linkedDocuments: sub.documents.map(d => ({ id: d.id, name: d.name })),
         },
-        url: `/records?type=subscription&id=${sub.id}`,
+        url: `/records?tab=subscriptions&record=${encodeURIComponent(sub.id)}`,
       });
     }
   }
@@ -790,7 +615,7 @@ export async function executeSearchRecords(
             }
           : {}),
       },
-      include: { documents: { select: { id: true, name: true } } },
+      include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
       take: validated.limit,
       orderBy: { dueDate: 'asc' },
     });
@@ -799,7 +624,7 @@ export async function executeSearchRecords(
         type: 'bill',
         id: bill.id,
         title: `${bill.provider} Bill`,
-        subtitle: `$${bill.amount.toFixed(2)} ${bill.currency} • Due ${bill.dueDate.toLocaleDateString()}`,
+        subtitle: `${formatRecordCurrency(bill.amount, bill.currency)} • Due ${bill.dueDate.toLocaleDateString()}`,
         details: {
           provider: bill.provider,
           amount: bill.amount,
@@ -810,7 +635,7 @@ export async function executeSearchRecords(
           paidAt: bill.paidAt?.toISOString() || null,
           linkedDocuments: bill.documents.map(d => ({ id: d.id, name: d.name })),
         },
-        url: `/records?type=bill&id=${bill.id}`,
+        url: `/records?tab=bills&record=${encodeURIComponent(bill.id)}`,
       });
     }
   }
@@ -830,7 +655,7 @@ export async function executeSearchRecords(
             }
           : {}),
       },
-      include: { receiptDocument: { select: { id: true, name: true } } },
+      include: { receiptDocument: { select: receiptFields } },
       take: validated.limit,
       orderBy: { expirationDate: 'asc' },
     });
@@ -850,9 +675,9 @@ export async function executeSearchRecords(
           purchaseDate: w.purchaseDate?.toISOString() || null,
           warrantyDuration: w.warrantyDuration,
           expirationDate: w.expirationDate?.toISOString() || null,
-          receiptDocument: w.receiptDocument ? { id: w.receiptDocument.id, name: w.receiptDocument.name } : null,
+          receiptDocument: visibleReceipt(w.receiptDocument),
         },
-        url: `/records?type=warranty&id=${w.id}`,
+        url: `/records?tab=warranties&record=${encodeURIComponent(w.id)}`,
       });
     }
   }
@@ -874,8 +699,8 @@ export async function executeSearchRecords(
           : {}),
       },
       include: {
-        warranty: true,
-        receiptDocument: { select: { id: true, name: true } },
+        warranty: { select: { organizationId: true, id: true, expirationDate: true, warrantyDuration: true } },
+        receiptDocument: { select: receiptFields },
       },
       take: validated.limit,
       orderBy: { createdAt: 'desc' },
@@ -886,7 +711,7 @@ export async function executeSearchRecords(
         id: a.id,
         title: a.name,
         subtitle: `${a.category} • ${
-          a.purchasePrice ? `$${a.purchasePrice.toFixed(2)} ${a.currency}` : 'Tracked Asset'
+          a.purchasePrice != null ? formatRecordCurrency(a.purchasePrice, a.currency) : 'Tracked Asset'
         }`,
         details: {
           name: a.name,
@@ -894,16 +719,16 @@ export async function executeSearchRecords(
           identifier: a.identifier,
           purchaseDate: a.purchaseDate?.toISOString() || null,
           purchasePrice: a.purchasePrice,
-          warranty: a.warranty
+          warranty: a.warranty?.organizationId === org
             ? {
                 id: a.warranty.id,
                 expirationDate: a.warranty.expirationDate?.toISOString() || null,
                 duration: a.warranty.warrantyDuration,
               }
             : null,
-          receiptDocument: a.receiptDocument ? { id: a.receiptDocument.id, name: a.receiptDocument.name } : null,
+          receiptDocument: visibleReceipt(a.receiptDocument),
         },
-        url: `/records?type=asset&id=${a.id}`,
+        url: `/records?tab=assets&record=${encodeURIComponent(a.id)}`,
       });
     }
   }
@@ -913,6 +738,7 @@ export async function executeSearchRecords(
     const reminders = await prisma.lifeReminder.findMany({
       where: {
         organizationId: org,
+        AND: [actionableReminders(new Date())],
         ...(q
           ? {
               OR: [
@@ -930,7 +756,7 @@ export async function executeSearchRecords(
         type: 'reminder',
         id: r.id,
         title: r.title,
-        subtitle: `${r.category} • Due ${r.dueDate.toLocaleDateString()}`,
+        subtitle: `${r.category} • Due ${deadlineLabel(r.dueDate, context.timeZone).toISOString().slice(0, 10)}`,
         details: {
           title: r.title,
           category: r.category,
@@ -961,6 +787,33 @@ export async function executeSearchRecords(
 // Tool Implementation 3: get_upcoming_reminders
 // ============================================================================
 
+// Bill due dates are calendar labels. Derive the week from the account's local day.
+export async function nextWeekBills(context: AssistantSecurityContext, today: string) {
+  const start = new Date(today);
+  start.setUTCDate(start.getUTCDate() + 8 - (start.getUTCDay() || 7));
+  const end = new Date(start);
+  end.setUTCDate(end.getUTCDate() + 7);
+  const rows = await prisma.personalBill.findMany({
+    where: { organizationId: context.organizationId, paidAt: null,
+      paymentStatus: { notIn: ['PAID', 'CANCELLED'] }, dueDate: { gte: start, lt: end } },
+    select: { id: true, provider: true, amount: true, currency: true, dueDate: true },
+    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }], take: 31,
+  });
+  const citations: RecordCitation[] = rows.slice(0, 30).map(bill => ({
+    type: 'record', recordType: 'bill', recordId: bill.id, title: bill.provider,
+    subtitle: bill.dueDate.toISOString().slice(0, 10) + ' · ' + formatRecordCurrency(bill.amount, bill.currency),
+    url: '/records?tab=bills&record=' + encodeURIComponent(bill.id),
+  }));
+  const monday = start.toISOString().slice(0, 10);
+  const sunday = new Date(end.getTime() - 1).toISOString().slice(0, 10);
+  const reply = ['Unpaid bills in Records for ' + monday + ' through ' + sunday,
+    ...citations.map(c => '- ' + c.title + ' · ' + c.subtitle),
+    ...(!rows.length ? ['No unpaid bills found for these dates.'] : []),
+    ...(rows.length > 30 ? ['Showing the first 30 bills.'] : []),
+  ].join('\n');
+  return { citations, reply };
+}
+
 export async function executeGetUpcomingReminders(
   args: GetUpcomingRemindersArgs,
   context: AssistantSecurityContext
@@ -982,45 +835,41 @@ export async function executeGetUpcomingReminders(
   const now = new Date();
   const futureLimit = new Date(now.getTime() + validated.daysAhead * 24 * 60 * 60 * 1000);
 
-  const whereClause: any = {
-    organizationId: context.organizationId,
-  };
-
-  if (validated.status === 'OVERDUE') {
-    whereClause.dueDate = { lt: now };
-    whereClause.status = { not: 'COMPLETED' };
-  } else if (validated.status === 'UPCOMING') {
-    whereClause.dueDate = { gte: now, lte: futureLimit };
-    whereClause.status = { not: 'COMPLETED' };
-  } else if (validated.status === 'all') {
-    whereClause.dueDate = { lte: futureLimit };
-  } else {
-    whereClause.status = validated.status;
-  }
-
-  const items = await prisma.lifeReminder.findMany({
-    where: whereClause,
-    orderBy: { dueDate: 'asc' },
-    take: 30,
+  const history = validated.status === 'COMPLETED' || validated.status === 'DISMISSED' ? validated.status : null;
+  const snoozed = validated.status === 'SNOOZED';
+  const rows = await prisma.lifeReminder.findMany({
+    where: {
+      organizationId: context.organizationId,
+      ...(history ? { status: history } : actionableReminders(now, snoozed)),
+      ...(!history && !snoozed ? {
+        AND: validated.status === 'OVERDUE' ? [deadlineFilter(now, true, context.timeZone)] : [
+          ...(validated.status === 'UPCOMING' ? [deadlineFilter(now, false, context.timeZone)] : []),
+          { dueDate: { lte: futureLimit } },
+        ],
+      } : {}),
+    },
+    orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
+    take: 31,
   });
-
+  const items = rows.slice(0, 30);
   const reminders = items.map(r => ({
     id: r.id,
     title: r.title,
     dueDate: r.dueDate.toISOString(),
     reminderDate: r.reminderDate?.toISOString() || null,
     category: r.category,
-    status: r.status,
+    status: history ? history : snoozed ? 'SNOOZED' : deadlinePassed(r.dueDate, now, context.timeZone) ? 'OVERDUE' :
+      r.reminderDate && alertReached(r.reminderDate, now, context.timeZone) ? 'DUE_SOON' : 'UPCOMING',
     priority: r.priority,
-    isOverdue: r.status !== 'COMPLETED' && r.dueDate < now,
+    isOverdue: !history && !snoozed && deadlinePassed(r.dueDate, now, context.timeZone),
   }));
 
-  const citations: RecordCitation[] = items.map(r => ({
+  const citations: RecordCitation[] = items.map((r, index) => ({
     type: 'record',
     recordType: 'reminder',
     recordId: r.id,
     title: r.title,
-    subtitle: `Due ${r.dueDate.toLocaleDateString()} • ${r.status}`,
+    subtitle: `Due ${deadlineLabel(r.dueDate, context.timeZone).toISOString().slice(0, 10)} • ${reminders[index].status}`,
     details: { dueDate: r.dueDate, priority: r.priority },
     url: `/reminders?id=${r.id}`,
   }));
@@ -1030,7 +879,9 @@ export async function executeGetUpcomingReminders(
 
   return {
     reminders,
-    summary: `Found ${reminders.length} reminder(s): ${upcomingCount} upcoming, ${overdueCount} overdue within the next ${validated.daysAhead} days.`,
+    summary: (rows.length > 30 ? 'Partial results, first 30 only. ' : '') +
+      (history || snoozed ? reminders.length + ' ' + validated.status.toLowerCase() + ' reminders.' :
+        `${upcomingCount} upcoming in the next ${validated.daysAhead} days, ${overdueCount} overdue.`),
     citations,
   };
 }
@@ -1042,55 +893,26 @@ export async function executeGetUpcomingReminders(
 export async function executeCalculateSubscriptionSpending(
   args: CalculateSubscriptionSpendingArgs,
   context: AssistantSecurityContext
-): Promise<{
-  totalMonthlySpend: number;
-  totalAnnualSpend: number;
-  activeCount: number;
-  currency: string;
-  breakdown: Array<{
-    id: string;
-    name: string;
-    provider: string;
-    price: number;
-    billingFrequency: string;
-    monthlyEquivalent: number;
-  }>;
-  duplicateWarnings: Array<{
-    provider: string;
-    subscriptions: string[];
-    monthlyCost: number;
-    reason: string;
-  }>;
-  citations: RecordCitation[];
-}> {
-  const validated = calculateSubscriptionSpendingSchema.parse(args);
-  const targetCurrency = validated.currency.toUpperCase();
-
-  const activeSubscriptions = await prisma.personalSubscription.findMany({
-    where: {
-      organizationId: context.organizationId,
-      status: 'ACTIVE',
+) {
+  const { currency } = calculateSubscriptionSpendingSchema.parse(args);
+  const now = new Date();
+  const plans = await prisma.personalSubscription.findMany({
+    where: { organizationId: context.organizationId, ...recurringWhere(now) },
+    select: {
+      id: true, name: true, provider: true, currency: true, price: true, startDate: true,
+      nextPaymentDate: true, status: true, billingFrequency: true,
     },
-    orderBy: { price: 'desc' },
+    orderBy: [{ currency: 'asc' }, { price: 'desc' }, { id: 'asc' }],
   });
-
-  let totalMonthlySpend = 0;
-  const breakdown = activeSubscriptions.map(sub => {
-    const monthlyEquivalent = normalizeMonthlyCost(sub.price, sub.billingFrequency);
-    totalMonthlySpend += monthlyEquivalent;
-
-    return {
-      id: sub.id,
-      name: sub.name,
-      provider: sub.provider,
-      price: sub.price,
-      billingFrequency: sub.billingFrequency,
-      monthlyEquivalent: Math.round(monthlyEquivalent * 100) / 100,
-    };
-  });
+  const { active, monthly, annual } = recurringSpend(
+    plans.filter(plan => !currency || plan.currency.trim().toUpperCase() === currency), now
+  );
+  const breakdown = active.map(plan => ({
+    ...plan, monthlyEquivalent: normalizeMonthlyCost(plan.price, plan.billingFrequency, plan.currency),
+  }));
 
   // Duplicate detection algorithm
-  const providerMap: Record<string, typeof breakdown> = {};
+  const providerMap: Record<string, typeof breakdown> = Object.create(null);
   for (const item of breakdown) {
     const normProvider = item.provider.trim().toLowerCase();
     if (!providerMap[normProvider]) providerMap[normProvider] = [];
@@ -1100,35 +922,35 @@ export async function executeCalculateSubscriptionSpending(
   const duplicateWarnings: Array<{
     provider: string;
     subscriptions: string[];
-    monthlyCost: number;
+    monthly: typeof monthly;
     reason: string;
   }> = [];
 
   for (const [, items] of Object.entries(providerMap)) {
     if (items.length > 1) {
-      const totalCost = items.reduce((sum, i) => sum + i.monthlyEquivalent, 0);
       duplicateWarnings.push({
         provider: items[0].provider,
-        subscriptions: items.map(i => `${i.name} ($${i.price}/${i.billingFrequency.toLowerCase()})`),
-        monthlyCost: Math.round(totalCost * 100) / 100,
+        subscriptions: items.map(i => `${i.name} (${formatRecordCurrency(i.price, i.currency)}/${i.billingFrequency.toLowerCase()})`),
+        monthly: recurringSpend(items, now).monthly,
         reason: `You have ${items.length} active subscriptions for "${items[0].provider}". Check if one is redundant.`,
       });
     }
   }
 
-  // Name similarity duplicate detection
-  for (let i = 0; i < breakdown.length; i++) {
-    for (let j = i + 1; j < breakdown.length; j++) {
+  // Bound pairwise name comparisons. Exact provider grouping and totals still use every plan.
+  const comparisonCount = Math.min(100, breakdown.length);
+  for (let i = 0; i < comparisonCount && duplicateWarnings.length < 25; i++) {
+    for (let j = i + 1; j < comparisonCount && duplicateWarnings.length < 25; j++) {
       const a = breakdown[i];
       const b = breakdown[j];
       if (a.provider.toLowerCase() !== b.provider.toLowerCase()) {
         const cleanA = a.name.toLowerCase().replace(/[^a-z0-9]/g, '');
         const cleanB = b.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (cleanA.includes(cleanB) || cleanB.includes(cleanA)) {
+        if (cleanA && cleanB && (cleanA.includes(cleanB) || cleanB.includes(cleanA))) {
           duplicateWarnings.push({
             provider: `${a.provider} / ${b.provider}`,
             subscriptions: [a.name, b.name],
-            monthlyCost: Math.round((a.monthlyEquivalent + b.monthlyEquivalent) * 100) / 100,
+            monthly: recurringSpend([a, b], now).monthly,
             reason: `Potential overlap between "${a.name}" and "${b.name}".`,
           });
         }
@@ -1136,27 +958,26 @@ export async function executeCalculateSubscriptionSpending(
     }
   }
 
-  const citations: RecordCitation[] = activeSubscriptions.map(s => ({
+  const citations: RecordCitation[] = active.map(s => ({
     type: 'record',
     recordType: 'subscription',
     recordId: s.id,
     title: s.name,
-    subtitle: `${s.provider} • $${s.price.toFixed(2)} / ${s.billingFrequency.toLowerCase()}`,
-    details: { price: s.price, frequency: s.billingFrequency },
-    url: `/records?type=subscription&id=${s.id}`,
+    subtitle: `${s.provider} • ${formatRecordCurrency(s.price, s.currency)} / ${s.billingFrequency.toLowerCase()}`,
+    details: { price: s.price, currency: s.currency, frequency: s.billingFrequency },
+    url: `/records?tab=subscriptions&record=${encodeURIComponent(s.id)}`,
   }));
 
-  const totalAnnualSpend = Math.round(totalMonthlySpend * 12 * 100) / 100;
-  totalMonthlySpend = Math.round(totalMonthlySpend * 100) / 100;
-
   return {
-    totalMonthlySpend,
-    totalAnnualSpend,
-    activeCount: activeSubscriptions.length,
-    currency: targetCurrency,
-    breakdown,
-    duplicateWarnings,
-    citations,
+    monthly, annual,
+    totalMonthlySpend: monthly.length === 1 ? monthly[0].amount : null,
+    totalAnnualSpend: annual.length === 1 ? annual[0].amount : null,
+    currency: monthly.length === 1 ? monthly[0].currency : null,
+    activeCount: active.length,
+    breakdown: breakdown.slice(0, 100),
+    duplicateWarnings: duplicateWarnings.slice(0, 25),
+    limited: breakdown.length > comparisonCount || duplicateWarnings.length >= 25,
+    citations: citations.slice(0, 100),
   };
 }
 
@@ -1190,6 +1011,6 @@ export async function executeSuggestReminder(
       relatedRecordType: validated.relatedRecordType,
       relatedRecordId: validated.relatedRecordId,
     },
-    message: `Suggested reminder "${validated.title}" due on ${new Date(validated.dueDate).toLocaleDateString()}. Ask to create this reminder when ready.`,
+    message: `Suggested reminder "${validated.title}" due on ${deadlineLabel(new Date(validated.dueDate), _context.timeZone).toLocaleDateString(undefined, { timeZone: 'UTC' })}. Ask to create this reminder when ready.`,
   };
 }

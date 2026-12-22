@@ -1,5 +1,6 @@
 "use client"
 
+import { daysToDeadline, deadlineLabel, deadlinePassed } from '@/lib/reminders/calendar';
 import * as React from "react"
 import {
   Popover,
@@ -41,10 +42,10 @@ export function NotificationPopover({ upcomingActivity, updatedAt = 0 }: {
       const dueMs = Date.parse(item.dueDate)
       const hasValidDate = !Number.isNaN(dueMs) && nowMs > 0
       const daysRemaining = hasValidDate
-        ? Math.ceil((dueMs - nowMs) / (1000 * 60 * 60 * 24))
+        ? daysToDeadline(new Date(dueMs), new Date(nowMs), item.timeZone)
         : null
       const formattedDate = hasValidDate
-        ? new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(dueMs))
+        ? new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(deadlineLabel(new Date(dueMs), item.timeZone))
         : "Upcoming"
       const isUrgent =
         item.priority === "HIGH" ||
@@ -64,8 +65,10 @@ export function NotificationPopover({ upcomingActivity, updatedAt = 0 }: {
         timestamp:
           daysRemaining === null
             ? formattedDate
-            : daysRemaining <= 0
-            ? "Due now"
+            : deadlinePassed(new Date(dueMs), new Date(nowMs), item.timeZone)
+            ? "Overdue"
+            : daysRemaining === 0
+            ? "Due today"
             : `In ${daysRemaining}d`,
         link: "/reminders",
       }

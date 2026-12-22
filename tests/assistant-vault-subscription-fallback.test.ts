@@ -1,3 +1,5 @@
+import { invoiceSum } from '@/lib/ai/assistant/invoice-sum';
+import { recheckVaultEvidence, readVaultEvidence } from '@/lib/documents/vault-evidence-source';
 import { prisma } from '@/lib/db';
 import { inngest } from '@/lib/inngest/client';
 import { dispatchCapture } from '@/lib/documents/capture-jobs';
@@ -15,6 +17,7 @@ jest.mock('@/lib/documents/process-capture', () => ({
 
 jest.mock('@/lib/db', () => {
   const mockPrisma = {
+    $queryRaw: jest.fn(async () => []),
     documentCapture: {
       findFirst: jest.fn(),
       update: jest.fn(),
@@ -64,6 +67,109 @@ describe('Vault subscription AI discovery & extraction fallback', () => {
     expect(terms).not.toContain('how');
     expect(terms).not.toContain('many');
     expect(terms).not.toContain('documents');
+  });
+
+  test('catalog reaches document 101 and the assistant discloses both scan and extraction limits', async () => {
+    const docs = Array.from({ length: 1001 }, (_, i) => ({
+      id: String(i + 1).padStart(4, '0'), name: 'File ' + (i + 1),
+      extractedText: i === 100 ? 'Recurring monthly plan' : 'Receipt',
+      processing: { currentStatus: i === 100 ? 'PARTIAL' : 'COMPLETED' },
+    }));
+    (prisma.document.count as jest.Mock).mockResolvedValue(docs.length);
+    (prisma.document.findMany as jest.Mock).mockImplementation(async ({ where, take, select }) => {
+      if (!select?.analysis || take > 32) return [];
+      const start = Number(where.id?.gt ?? 0);
+      return docs.slice(start, start + take);
+    });
+    (prisma.personalSubscription.findMany as jest.Mock).mockResolvedValue([]);
+    const result = await LifeAssistantOrchestrator.process({
+      messages: [{ role: 'user', content: 'how many are subscriptions' }], context: CTX,
+    });
+    expect(result.reply).toContain('File 101');
+    expect(result.reply).toContain('Reviewed 1000 of 1001');
+    expect(result.reply).toContain('Partial extraction in 1');
+  });
+
+  test('a large document cannot overrun the processing budget within a page', async () => {
+    (prisma.document.count as jest.Mock).mockResolvedValue(2);
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([
+      { id: 'a', name: 'First', extractedText: 'Receipt' },
+      { id: 'b', name: 'Large', extractedText: 'x'.repeat(16_000_000) },
+    ]);
+    const result = await executeVaultCatalog(CTX);
+    expect(result.totalDocuments).toBe(2);
+    expect(result.items.map(item => item.id)).toEqual(['a']);
+    expect(prisma.document.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['FAILED', 'CANCELLED', 'PROCESSING', 'QUEUED'])('legacy %s extraction cannot support a citation or deadline', async status => {
+    const row = { id: 'a', name: 'Fixture', extractedText: 'Invoice QX-482 due date: 2030-01-01', processing: { status } };
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([row]);
+    (prisma.document.count as jest.Mock).mockResolvedValue(1);
+    const result = await readVaultEvidence(CTX.organizationId, {}, 'Invoice QX-482');
+    expect(result).toMatchObject({ sources: [], incomplete: true });
+    expect(await recheckVaultEvidence(CTX.organizationId, {}, ['a'])).toEqual([]);
+    const catalog = await executeVaultCatalog(CTX);
+    expect(catalog.items[0]).toMatchObject({ processingStatus: status, dueDate: null, excerpt: '' });
+  });
+
+  test.each(['text', 'metadata'])('a failed %s lookup keeps independently verified evidence', async failed => {
+    const row = { id: 'a', name: 'Invoice', extractedText: 'Invoice QX-482 total USD 42.', processing: { currentStatus: 'COMPLETED' } };
+    const lookup = prisma.document.findMany as jest.Mock;
+    const sql = prisma.$queryRaw as jest.Mock;
+    if (failed === 'text') {
+      sql.mockRejectedValueOnce(new Error('synthetic SQL timeout'));
+      lookup.mockResolvedValueOnce([{ id: 'a' }]);
+    } else {
+      sql.mockResolvedValueOnce([{ id: 'a' }]);
+      lookup.mockRejectedValueOnce(new Error('synthetic metadata timeout'));
+    }
+    lookup.mockResolvedValueOnce([row]).mockResolvedValueOnce([row]);
+    const result = await executeSearchDocuments({ query: 'QX-482', limit: 2 }, CTX);
+    expect(result.citations).toMatchObject([{ documentId: 'a', snippet: row.extractedText }]);
+    expect(result.notices.join(' ')).toMatch(/unavailable/i);
+    expect(result.notices.join(' ')).not.toContain('synthetic');
+  });
+
+  test('a lookup failure and no surviving hits cannot be reported as an empty vault', async () => {
+    (prisma.$queryRaw as jest.Mock).mockRejectedValueOnce(new Error('timeout'));
+    (prisma.document.findMany as jest.Mock).mockResolvedValueOnce([]);
+    await expect(executeSearchDocuments({ query: 'QX-482', limit: 2 }, CTX)).rejects.toThrow('unavailable');
+  });
+
+  test('assistant returns a deterministic total with two rechecked source citations', async () => {
+    const invoices = ['Invoice QX-482\nTotal USD 1.25', 'Invoice AB-513\nTotal USD 2.90']
+      .map((extractedText, i) => ({ id: 'doc-' + i, name: 'Invoice ' + i, extractedText }));
+    (prisma.document.findMany as jest.Mock).mockResolvedValue(invoices);
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce(invoices);
+    for (const type of [prisma.personalSubscription, prisma.personalBill, prisma.personalWarranty, prisma.lifeAsset, prisma.lifeReminder]) {
+      (type.findMany as jest.Mock).mockResolvedValue([]);
+    }
+    const result = await LifeAssistantOrchestrator.process({
+      messages: [{ role: 'user', content: 'Sum invoices QX-482 and AB-513' }], context: CTX,
+    });
+    expect(result.reply).toMatch(/USD\s4\.15/);
+    expect(result.citations.filter(row => row.type === 'document')).toHaveLength(2);
+  });
+
+  test('invoice sums require complete evidence, keep currencies separate and reject conflicts', () => {
+    const question = 'Sum invoices QX-482 and AB-513';
+    const source = (id: string, amount: string) => ({
+      type: 'document' as const, documentId: id, documentName: id, url: '/documents/' + id,
+      spanId: id, completeText: true, snippet: 'Invoice ' + id + '\nTotal ' + amount,
+    });
+    const a = source('QX-482', 'USD 1.25');
+    const b = source('AB-513', 'USD 2.90');
+    expect(invoiceSum(question, [a, b], false)).toMatch(/USD\s4\.15/);
+    const mixed = invoiceSum(question, [a, source('AB-513', 'INR 2.90')], false);
+    expect(mixed).toMatch(/INR\s2\.90/);
+    expect(mixed).not.toContain('4.15');
+    for (const rows of [[a], [a, a, b], [a, { ...b, completeText: false }],
+      [a, source('AB-513', 'USD 2.901')], [a, source('AB-513', 'USD 3\nTotal USD 4')]]) {
+      expect(invoiceSum(question, rows, false)).toContain('No sum');
+    }
+    expect(invoiceSum(question, [a, b], true)).toContain('No sum');
+    expect(invoiceSum(question + ' excluding taxes', [a, b], false)).toContain('No sum');
   });
 
   test('executeVaultCatalog identifies subscription documents and tracks pending extractions', async () => {

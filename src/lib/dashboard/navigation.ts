@@ -1,6 +1,5 @@
+import { actionableReminders } from '@/lib/reminders/deadlines';
 import { prisma } from '@/lib/db';
-
-const pending = ['UPCOMING', 'DUE_SOON', 'OVERDUE'] as const;
 
 export function readVaultTotals(organizationId: string) {
   return prisma.document.aggregate({
@@ -21,7 +20,7 @@ export function storageMetrics(vaultStorageBytes: number) {
 
 export function readUpcomingReminders(organizationId: string) {
   return prisma.lifeReminder.findMany({
-    where: { organizationId, status: { in: [...pending] } },
+    where: { organizationId, ...actionableReminders(new Date()) },
     orderBy: [{ dueDate: 'asc' }, { id: 'asc' }],
     take: 6,
     select: {
@@ -32,9 +31,9 @@ export function readUpcomingReminders(organizationId: string) {
   });
 }
 
-export function upcomingActivity(reminders: Awaited<ReturnType<typeof readUpcomingReminders>>) {
+export function upcomingActivity(reminders: Awaited<ReturnType<typeof readUpcomingReminders>>, timeZone?: string | null) {
   return reminders.map(({ id, title, description, category, dueDate, priority, status, document, asset }) => ({
-    id, title, description, category, dueDate: dueDate.toISOString(), priority, status,
+    id, title, description, category, dueDate: dueDate.toISOString(), priority, status, timeZone,
     documentName: document?.name ?? null, assetName: asset?.name ?? null,
   }));
 }

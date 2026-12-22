@@ -1,13 +1,11 @@
 import type { AIProcessingData } from './document-processing-result';
-import { jsonObject, processingSnapshot, processingTransition, updateProcessingState, processingTransaction, assertProcessingRun, mergeProcessingEvents } from '@/lib/documents/processing-state';
-import { normalizeError } from '@/lib/errors/normalize-error';
+import { jsonObject, processingJson, processingSnapshot, processingTransition, processingTransaction, mergeProcessingEvents } from '@/lib/documents/processing-state';
 import { fileProcessor, isLegacyOcrPlaceholder, isLikelyBinaryGarbage } from '@/lib/file-processing'
 import { DocumentSection, ProcessingStatus, DocumentContent } from '@/types/documents'
 import { prisma } from '@/lib/db'
 import { documentSectionsAnalyzer } from '@/lib/ai/services/document-sections-analyzer'
 import { contentIntegrator } from './services/content-integrator'
 import { ResponseValidators } from '@/lib/ai/utils/response-validators'
-import { downloadFileWithFallback } from '@/lib/storage/path-utils'
 
 /**
  * Document Processing Service
@@ -28,34 +26,28 @@ export class DocumentProcessor {
    */
   async processDocumentBasic(
     documentId: string,
-    onProgress?: (step: string, progress: number) => void,
-    expectedRunId?: string
+    organizationId: string,
+    runId: string,
+    onProgress?: (step: string, progress: number) => void
   ): Promise<{
     success: boolean
+    skipped?: boolean
     aiData?: AIProcessingData
     error?: string
   }> {
-    let runId: string | undefined;
+    if (!documentId || !organizationId || !runId) return { success: false, error: 'Missing processing scope' }
     try {
-      // Get document from database
-      const document = await prisma.document.findUnique({
-        where: { id: documentId },
-        include: {
-          organization: true
-        }
+      const document = await prisma.document.findFirst({
+        where: { id: documentId, organizationId, deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } },
       })
-
-      if (!document) {
-        return { success: false, error: 'Document not found' }
+      const current = processingSnapshot(document?.processing)
+      if (!document || current.runId !== runId || current.currentStatus !== 'PROCESSING') {
+        return { success: false, skipped: true }
       }
 
       if (!document.filePath && !document.extractedText?.trim()) {
         return { success: false, error: 'No file or extracted text attached to document' }
       }
-
-      // Update status to processing
-      const started = await this.updateDocumentStatus(documentId, ProcessingStatus.PROCESSING, undefined, expectedRunId);
-      runId = typeof jsonObject(started.processing).runId === 'string' ? jsonObject(started.processing).runId as string : undefined
 
       // STEP 1/6: Extract text from file (17%)
       onProgress?.('Step 1/6: Extracting text from file', 17)
@@ -70,7 +62,6 @@ export class DocumentProcessor {
         !isLegacyOcrPlaceholder(document.extractedText);
 
       if (hasCleanText) {
-        console.log(`✅ Using existing extracted text (${document.extractedText.length} chars)`);
         extractionResult = {
           success: true,
           text: document.extractedText,
@@ -79,12 +70,10 @@ export class DocumentProcessor {
       } else if (document.filePath) {
         extractionResult = await this.extractTextFromFile(document.filePath, document.mimeType, document.organizationId)
       } else {
-        await this.updateDocumentStatus(documentId, ProcessingStatus.FAILED, 'No file path available', runId)
         return { success: false, error: 'No file path available' }
       }
 
       if (!extractionResult.success) {
-        await this.updateDocumentStatus(documentId, ProcessingStatus.FAILED, extractionResult.error, runId)
         return { success: false, error: extractionResult.error }
       }
 
@@ -96,13 +85,11 @@ export class DocumentProcessor {
       // Check if document already has sections from previous processing
       const existingSections = (document.content as any)?.sections
       if (existingSections && Array.isArray(existingSections) && existingSections.length > 0) {
-        console.log(`✅ Using existing ${existingSections.length} sections`);
         sectionsResult = {
           success: true,
           sections: existingSections
         }
       } else {
-        console.log(`🔄 Analyzing document sections...`);
         sectionsResult = await documentSectionsAnalyzer.analyzeSections(
           extractionResult.text!,
           document.name,
@@ -111,18 +98,15 @@ export class DocumentProcessor {
       }
 
       if (!sectionsResult.success || !sectionsResult.sections) {
-        await this.updateDocumentStatus(documentId, ProcessingStatus.FAILED, 'Section extraction failed', runId)
         return { success: false, error: 'Section extraction failed' }
       }
 
       // STEP 3/6: Extract basic keywords (50%)
       onProgress?.('Step 3/6: Extracting basic keywords', 50)
-      console.log(`🔄 Extracting basic keywords...`);
       const keywords = ResponseValidators.extractKeywords(extractionResult.text!, 10);
 
       // STEP 4/6: Calculate basic quality scores (67%)
       onProgress?.('Step 4/6: Calculating basic quality scores', 67)
-      console.log(`🔄 Calculating basic scores...`);
       const qualityScore = this.calculateQualityScore(extractionResult.text!);
       const readabilityScore = this.calculateReadabilityScore(extractionResult.text!);
 
@@ -174,20 +158,16 @@ export class DocumentProcessor {
 
       // STEP 6/6: Save results (100%)
       onProgress?.('Step 6/6: Save results - Basic processing complete', 100)
-      await this.updateDocumentWithAIData(documentId, aiData, extractionResult.text!, undefined, runId, document)
-      await this.updateDocumentStatus(documentId, ProcessingStatus.COMPLETED, undefined, runId)
+      const committed = await this.updateDocumentWithAIData(documentId, aiData, extractionResult.text!, runId, document)
+      if (!committed) return { success: false, skipped: true }
 
       return { success: true, aiData }
 
-    } catch (caughtError) {
-      const error = normalizeError(caughtError);
-      console.error('Basic document processing error:', error)
-      // Cancel any ongoing operations when processing fails
-      await this.updateDocumentStatus(documentId, ProcessingStatus.FAILED, error instanceof Error ? error.message : 'Unknown error', runId)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Unknown processing error'
-      }
+    } catch {
+      const message = 'Basic document processing failed'
+      console.error(message)
+      // The job failure callback owns the terminal transition after retries.
+      return { success: false, error: message }
     }
   }
 
@@ -232,7 +212,6 @@ export class DocumentProcessor {
     }
   }
 
-
   /**
    * Convert simple DocumentSection objects to complex DocumentContent.sections format
    */
@@ -256,25 +235,13 @@ export class DocumentProcessor {
     documentId: string,
     aiData: AIProcessingData,
     extractedText: string,
-    metadata?: any,
-    expectedRunId?: string,
-    sourceDocument?: { extractedText: string | null; content: unknown }
-  ): Promise<void> {
-    console.log(`🔍 [UPDATE DOCUMENT] Storing AI data for ${documentId}:`, {
-      qualityScore: aiData.analysis?.qualityScore,
-      readabilityScore: aiData.analysis?.readabilityScore,
-      securityClassification: aiData.security?.classification,
-      securityConfidence: aiData.security?.confidenceScore,
-      hasSecurityObject: !!aiData.security,
-      hasAnalysisObject: !!aiData.analysis,
-      sectionsCount: aiData.structure?.sections?.length || 0
-    });
+    expectedRunId: string,
+    sourceDocument: { organizationId: string; filePath: string | null; extractedText: string | null; content: unknown }
+  ): Promise<boolean> {
 
     // Convert simple sections to the complex DocumentContent format
     const convertedSections = aiData.structure?.sections ?
       this.convertSectionsToDocumentContent(aiData.structure.sections) : []
-
-    console.log(`🔍 [UPDATE DOCUMENT] Converting ${aiData.structure?.sections?.length || 0} simple sections to ${convertedSections.length} complex sections`);
 
     // Convert processing history to the expected DocumentProcessing format
     const processingEvents = aiData.processingHistory?.map((historyItem, index) => ({
@@ -289,67 +256,46 @@ export class DocumentProcessor {
       metadata: historyItem.details ? { details: historyItem.details } : null
     })) || []
 
-    const processingData = {
-      currentStatus: aiData.status?.status || 'COMPLETED',
-      progress: aiData.status?.progress ?? 0,
-      currentStep: null,
-      estimatedCompletion: null,
-      events: processingEvents
-    }
-
-    console.log(`🔍 [UPDATE DOCUMENT] Converting ${aiData.processingHistory?.length || 0} processing history items to ${processingEvents.length} events`);
-
-    await processingTransaction(prisma, async (tx) => {
-      const current = await tx.document.findFirst({ where: { id: documentId, deletedAt: null }, select: { processing: true, embeddings: true, extractedText: true, analysis: true, content: true, summary: true } });
-      if (!current) throw new Error('Document not found');
-      assertProcessingRun(current.processing, expectedRunId);
-      if (sourceDocument && (current.extractedText !== sourceDocument.extractedText || JSON.stringify(current.content) !== JSON.stringify(sourceDocument.content))) throw new Error('Document content changed during basic processing');
-      // Update main document with AI data split into correct JSON fields
+    return processingTransaction(prisma, async (tx) => {
+      const where = { id: documentId, organizationId: sourceDocument.organizationId, deletedAt: null }
+      const current = await tx.document.findFirst({
+        where: { ...where, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } },
+        select: { filePath: true, processing: true, embeddings: true, extractedText: true, analysis: true, content: true, summary: true },
+      })
+      if (!current) return false
+      const snapshot = processingSnapshot(current.processing)
+      if (snapshot.runId !== expectedRunId || snapshot.currentStatus !== 'PROCESSING') return false
+      if (current.filePath !== sourceDocument.filePath || current.extractedText !== sourceDocument.extractedText ||
+        JSON.stringify(current.content) !== JSON.stringify(sourceDocument.content)) throw new Error('Document changed during processing')
+      const completed = processingTransition(snapshot, 'COMPLETED')
+      const content = jsonObject(current.content);
       await tx.document.update({
-        where: { id: documentId },
+        where,
         data: {
           // Split aiData into correct JSON fields with proper structure
-          processing: { ...processingSnapshot(current.processing), ...processingData, events: mergeProcessingEvents(processingSnapshot(current.processing).events, processingEvents) },
+          processing: processingJson({ ...completed, events: mergeProcessingEvents(completed.events, processingEvents) }),
           content: {
-            ...jsonObject(current.content),
+            ...content,
             extractedText: aiData.content.extractedText,
             summary: aiData.content.summary || current.summary || '',
             keywords: aiData.content.keywords,
-            keyPoints: jsonObject(current.content).keyPoints ?? [],
-            actionItems: jsonObject(current.content).actionItems ?? [],
-            questions: jsonObject(current.content).questions ?? [],
+            keyPoints: content.keyPoints ?? [],
+            actionItems: content.actionItems ?? [],
+            questions: content.questions ?? [],
             // Convert sections to the expected format
             sections: convertedSections,
-            tables: aiData.structure?.tables || [],
-            images: aiData.structure?.images || []
+            tables: aiData.structure?.tables?.map(processingJson) ?? [],
+            images: aiData.structure?.images?.map(processingJson) ?? []
           },
           analysis: { ...jsonObject(current.analysis), qualityScore: aiData.analysis.qualityScore, readabilityScore: aiData.analysis.readabilityScore, complexityMetrics: aiData.analysis.complexityMetrics, scoringMethod: 'text-statistics' },
           embeddings: current.extractedText === extractedText ? jsonObject(current.embeddings) : {},
           // Direct fields
           extractedText,
           summary: aiData.content.summary || current.summary || '',
-          // Update metadata fields if they exist in the AI analysis
-          ...(metadata?.documentType && { documentType: metadata.documentType }),
-          ...(metadata?.securityClassification && { securityClassification: metadata.securityClassification }),
-          ...(metadata?.tags && { tags: metadata.tags }),
-          ...(metadata?.description && { description: metadata.description })
         }
       })
-
-      console.log(`✅ [UPDATE DOCUMENT] Successfully stored ${convertedSections.length} sections and ${processingEvents.length} processing events`);
+      return true
     })
-  }
-
-  /**
-   * Update document processing status
-   */
-  private async updateDocumentStatus(
-    documentId: string,
-    status: ProcessingStatus,
-    error?: string,
-    expectedRunId?: string
-  ) {
-    return updateProcessingState(documentId, current => expectedRunId && current.runId !== expectedRunId ? (() => { if (status === 'PROCESSING') assertProcessingRun(current, expectedRunId); return current; })() : current.currentStatus === 'CANCELLED' ? (() => { if (status === 'PROCESSING') assertProcessingRun(current); return current; })() : processingTransition(current, status, error));
   }
 
   /**
@@ -444,8 +390,6 @@ export class DocumentProcessor {
     error?: string
   }> {
     try {
-      console.log(`📄 [TEXT ONLY] Starting text extraction for document: ${documentId}`)
-
       // Get document from database
       const document = await prisma.document.findUnique({
         where: { id: documentId },
@@ -464,7 +408,6 @@ export class DocumentProcessor {
 
       // If text already extracted, return it
       if (!forceReprocess && document.extractedText && document.extractedText.trim().length > 0) {
-        console.log(`✅ [TEXT ONLY] Document already has extracted text (${document.extractedText.length} chars)`)
         return {
           success: true,
           extractedText: document.extractedText
@@ -485,20 +428,14 @@ export class DocumentProcessor {
         }
       }
 
-      console.log(`✅ [TEXT ONLY] Text extraction completed: ${extractionResult.text.length} characters`)
-
       return {
         success: true,
         extractedText: extractionResult.text
       }
 
-    } catch (caughtError) {
-      const error = normalizeError(caughtError);
-      console.error(`❌ [TEXT ONLY] Error:`, error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Text extraction failed'
-      }
+    } catch {
+      console.error('Text extraction failed')
+      return { success: false, error: 'Text extraction failed' }
     }
   }
 
@@ -515,8 +452,6 @@ export class DocumentProcessor {
     error?: string
   }> {
     try {
-      console.log(`📋 [STRUCTURE ONLY] Starting structure parsing for document: ${documentId}`)
-
       // Get document from database
       const document = await prisma.document.findUnique({
         where: { id: documentId },
@@ -539,7 +474,6 @@ export class DocumentProcessor {
       // Check if structure already exists
       const existingContent = document.content as any
       if (existingContent?.sections?.length > 0) {
-        console.log(`✅ [STRUCTURE ONLY] Document already has ${existingContent.sections.length} sections`)
         return {
           success: true,
           structure: {
@@ -554,7 +488,6 @@ export class DocumentProcessor {
       let documentText = suppliedText ?? document.extractedText
       if (!documentText || documentText.trim().length === 0) {
         // Try to extract text first
-        console.log(`🔄 [STRUCTURE ONLY] No extracted text, extracting from file first...`)
         const textResult = await this.extractTextOnly(documentId)
         if (!textResult.success || !textResult.extractedText) {
           return {
@@ -566,7 +499,6 @@ export class DocumentProcessor {
       }
 
       // Extract document sections
-      console.log(`🔄 [STRUCTURE ONLY] Analyzing document sections...`)
       const sectionsResult = await documentSectionsAnalyzer.analyzeSections(
         documentText,
         document.name,
@@ -576,7 +508,7 @@ export class DocumentProcessor {
       if (!sectionsResult.success || !sectionsResult.sections) {
         return {
           success: false,
-          error: sectionsResult.error || 'Section analysis failed'
+          error: 'Section analysis failed'
         }
       }
 
@@ -585,7 +517,6 @@ export class DocumentProcessor {
       let images: any[] = []
 
       if (document.filePath) {
-        console.log(`🔄 [STRUCTURE ONLY] Extracting tables and images from file...`)
         const fileResult = await this.extractTextFromFile(document.filePath, document.mimeType, document.organizationId)
 
         if (fileResult.success && fileResult.metadata) {
@@ -595,7 +526,6 @@ export class DocumentProcessor {
       }
 
       // Integrate content into sections
-      console.log(`🔄 [STRUCTURE ONLY] Integrating content into sections...`)
       const enhancedSections = contentIntegrator.integrateContentIntoSections(
         sectionsResult.sections,
         tables,
@@ -608,24 +538,14 @@ export class DocumentProcessor {
         images
       }
 
-      console.log(`✅ [STRUCTURE ONLY] Structure parsing completed:`, {
-        sections: structure.sections.length,
-        tables: structure.tables.length,
-        images: structure.images.length
-      })
-
       return {
         success: true,
         structure
       }
 
-    } catch (caughtError) {
-      const error = normalizeError(caughtError);
-      console.error(`❌ [STRUCTURE ONLY] Error:`, error)
-      return {
-        success: false,
-        error: error instanceof Error ? error.message : 'Structure parsing failed'
-      }
+    } catch {
+      console.error('Structure parsing failed')
+      return { success: false, error: 'Structure parsing failed' }
     }
   }
 

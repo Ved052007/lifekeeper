@@ -107,6 +107,10 @@ export const STATUS_BADGE_STYLE: Record<string, string> = {
   DISMISSED: 'bg-stone-100 text-stone-600 border-stone-200',
 };
 
+export function isClosedReminder(item: ReminderItem): boolean {
+  return item.status === 'COMPLETED' || item.status === 'DISMISSED';
+}
+
 export function formatUrgencyText(item: ReminderItem): string {
   if (item.status === 'COMPLETED') {
     return item.completedAt ? `Completed on ${new Date(item.completedAt).toLocaleDateString()}` : 'Completed';
@@ -115,7 +119,7 @@ export function formatUrgencyText(item: ReminderItem): string {
     return 'Dismissed';
   }
   if (item.isSnoozed && item.snoozedUntil) {
-    return `Snoozed until ${new Date(item.snoozedUntil).toLocaleDateString()}`;
+    return `Snoozed until ${new Date(item.snoozedUntil).toLocaleDateString(undefined, { timeZone: 'UTC' })}`;
   }
   if (item.isOverdue) {
     return item.daysOverdue === 1 ? 'Overdue by 1 day' : `Overdue by ${item.daysOverdue} days`;
@@ -129,5 +133,5 @@ export function formatUrgencyText(item: ReminderItem): string {
   if (item.daysUntilDue > 1) {
     return `Due in ${item.daysUntilDue} days`;
   }
-  return `Due ${new Date(item.dueDate).toLocaleDateString()}`;
+  return `Due ${new Date(item.dueDate).toLocaleDateString(undefined, { timeZone: 'UTC' })}`;
 }

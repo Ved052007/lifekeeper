@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { prisma } from '@/lib/db';
 import { guardDocumentMutation } from '@/lib/security/document-route-guard';
-import { jsonObject, processingSnapshot, processingTransition, processingTransaction, ProcessingConflictError } from '@/lib/documents/processing-state';
+import { jsonObject, processingJson, processingSnapshot, processingTransition, processingTransaction, ProcessingConflictError } from '@/lib/documents/processing-state';
 import { serializeDocument } from '@/lib/documents/document-response';
 
 /** Describe available text without presenting heuristic guesses as AI findings. */
@@ -27,7 +27,7 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
       return tx.document.update({ where: { id: documentId }, data: {
         content: { ...content, ...(!Array.isArray(content.sections) || !content.sections.length ? { sections: [{ id: randomUUID(), title: 'Document Content', content: text, pageNumber: 1 }] } : {}) },
         analysis: { ...jsonObject(current.analysis), textStatistics: { characters: text.length, words: text.split(/\s+/).length, analyzedAt: new Date().toISOString(), method: 'text-statistics' } },
-        processing: { ...processingTransition(state, 'PARTIAL'), unavailableOperations: ['ai-analysis'], progress: 100 },
+        processing: processingJson({ ...processingTransition(state, 'PARTIAL'), unavailableOperations: ['ai-analysis'], progress: 100 }),
       }, include: { folder: { select: { id: true, name: true } }, uploadedBy: { select: { id: true, email: true, firstName: true, lastName: true } } } });
     });
     const document = serializeDocument(updated);

@@ -37,6 +37,7 @@ export default function RootLayout({
     <ClerkProvider signInUrl="/sign-in" signUpUrl="/sign-up" afterSignOutUrl="/">
       <html
         lang="en"
+        data-scroll-behavior="smooth"
         className={`${dmSans.variable} ${dmSerifDisplay.variable}`}
         suppressHydrationWarning
       >

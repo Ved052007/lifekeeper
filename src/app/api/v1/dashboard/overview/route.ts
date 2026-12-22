@@ -1,3 +1,6 @@
+import { daysToDeadline, deadlineLabel, deadlinePassed } from '@/lib/reminders/calendar';
+import { actionableReminders } from '@/lib/reminders/deadlines';
+import { currencyTotals, formatTotals, recurringWhere } from '@/lib/records/spending'
 import { NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/db'
@@ -30,7 +33,7 @@ export async function GET() {
           totalDocuments: 0,
           activeSubscriptions: 0,
           upcomingPayments: 0,
-          upcomingPaymentsAmount: '$0.00',
+          upcomingPaymentsAmount: 'None',
           expiringWarranties: 0,
           pendingReminders: 0,
           vaultStorageBytes: 0,
@@ -51,6 +54,7 @@ export async function GET() {
         firstName: true,
         lastName: true,
         email: true,
+        timezone: true,
         organizationId: true,
         organization: {
           select: {
@@ -103,25 +107,26 @@ export async function GET() {
 
       // 3. Active personal subscriptions count
       prisma.personalSubscription.count({
-        where: { organizationId: orgId, status: { in: ['ACTIVE', 'TRIAL'] } },
+        where: { organizationId: orgId, ...recurringWhere(now) },
       }),
 
       // 4. Unpaid upcoming bills in next 30 days
-      prisma.personalBill.aggregate({
+      prisma.personalBill.groupBy({
+        by: ['currency', 'amount'],
         where: {
           organizationId: orgId,
+          paidAt: null,
           paymentStatus: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
           dueDate: { lte: thirtyDaysAhead },
         },
         _count: { _all: true },
-        _sum: { amount: true },
       }),
 
       // 5. Pending reminders
       prisma.lifeReminder.count({
         where: {
           organizationId: orgId,
-          status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
+          ...actionableReminders(now),
         },
       }),
 
@@ -145,23 +150,11 @@ export async function GET() {
 
     const totalDocuments = vaultTotals._count._all
 
-    // Calculate upcoming payments from unpaid PersonalBill records + payment reminders
-    let upcomingPaymentsCount = upcomingBills._count._all
-    let upcomingPaymentsTotal = upcomingBills._sum.amount ?? 0
-
-    if (upcomingPaymentsCount === 0 && Array.isArray(upcomingReminders)) {
-      upcomingReminders.forEach((reminder) => {
-        if (reminder.category === 'TAXES_FINANCE' || reminder.category === 'INSURANCE') {
-          upcomingPaymentsCount += 1
-          const meta = reminder.extractedMetadata as any
-          if (meta && typeof meta.amount === 'number') {
-            upcomingPaymentsTotal += meta.amount
-          } else if (meta && typeof meta.premium === 'number') {
-            upcomingPaymentsTotal += meta.premium
-          }
-        }
-      })
-    }
+    // Only recorded bills carry a validated amount. Reminders can duplicate bills.
+    const upcomingPaymentsCount = upcomingBills.reduce((sum, bill) => sum + bill._count._all, 0)
+    const upcomingPayments = currencyTotals(upcomingBills.map(bill => ({
+      currency: bill.currency, amount: bill.amount, payments: bill._count._all,
+    })))
 
     // Synthesize real AI insights derived strictly from user data
     const aiInsights: Array<{
@@ -178,13 +171,13 @@ export async function GET() {
     // Insight 1: Check approaching reminder deadlines (< 14 days)
     if (Array.isArray(upcomingReminders)) {
       upcomingReminders.forEach((item) => {
-        const daysUntilDue = Math.ceil((new Date(item.dueDate).getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-        if (daysUntilDue <= 14 && daysUntilDue >= 0) {
+        const daysUntilDue = daysToDeadline(item.dueDate, now, user.timezone)
+        if (daysUntilDue <= 14 && !deadlinePassed(item.dueDate, now, user.timezone)) {
           aiInsights.push({
             id: `reminder-${item.id}`,
             type: item.category === 'TAXES_FINANCE' ? 'payment' : 'coverage',
             title: `${item.title} due soon`,
-            description: `Scheduled for ${new Date(item.dueDate).toLocaleDateString()} (${daysUntilDue === 0 ? 'Due today' : `${daysUntilDue} days remaining`}).`,
+            description: `Scheduled for ${deadlineLabel(item.dueDate, user.timezone).toLocaleDateString(undefined, { timeZone: 'UTC' })} (${daysUntilDue === 0 ? 'Due today' : `${daysUntilDue} days remaining`}).`,
             priority: daysUntilDue <= 3 ? 'high' : 'medium',
             actionLabel: 'View Details',
             actionHref: '/reminders',
@@ -239,12 +232,12 @@ export async function GET() {
         totalDocuments,
         activeSubscriptions: activeSubscriptionsCount,
         upcomingPayments: upcomingPaymentsCount,
-        upcomingPaymentsAmount: upcomingPaymentsTotal > 0 ? `$${upcomingPaymentsTotal.toLocaleString()}` : 'None pending',
+        upcomingPaymentsAmount: formatTotals(upcomingPayments),
         expiringWarranties: expiringWarrantiesCount,
         pendingReminders: pendingRemindersCount,
         ...storageMetrics(vaultTotals._sum.size ?? 0),
       },
-      upcomingActivity: upcomingActivity(upcomingReminders),
+      upcomingActivity: upcomingActivity(upcomingReminders, user.timezone),
       recentDocuments: Array.isArray(documentsList)
         ? documentsList.map((doc) => {
             const status = processingSnapshot(doc.processing).currentStatus

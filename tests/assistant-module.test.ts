@@ -12,6 +12,7 @@
 
 import { prisma } from '@/lib/db';
 import {
+  executeGetUpcomingReminders,
   executeSearchDocuments,
   executeSearchRecords,
   executeCalculateSubscriptionSpending,
@@ -22,9 +23,10 @@ import { confirmAssistantWrite, prepareAssistantWrite } from '@/lib/ai/assistant
 
 jest.mock('@/lib/db', () => ({
   prisma: {
+    $queryRaw: jest.fn(async () => []),
     user: { findFirst: jest.fn() },
     assistantWriteIntent: { create: jest.fn(), deleteMany: jest.fn(), findFirst: jest.fn() },
-    document: {
+    document: { count: jest.fn(async () => 0),
       findMany: jest.fn(),
       findFirst: jest.fn(),
     },
@@ -213,7 +215,7 @@ describe('Lifekeeper AI Life Assistant - Acceptance Test Suite', () => {
 
     // Each active subscription is cited with direct record link
     expect(result.citations).toHaveLength(3);
-    expect(result.citations[0].url).toBe('/records?type=subscription&id=sub-netflix-1');
+    expect(result.citations[0].url).toBe('/records?tab=subscriptions&record=sub-netflix-1');
   });
 
   // ===========================================================================
@@ -313,6 +315,7 @@ describe('Lifekeeper AI Life Assistant - Acceptance Test Suite', () => {
         warrantyDuration: '3 Years ProSupport',
         expirationDate: new Date('2027-05-10T00:00:00Z'),
         receiptDocument: {
+          organizationId: TENANT_A.organizationId, deletedAt: null, workflowStatus: 'APPROVED',
           id: 'doc-dell-receipt',
           name: 'Dell_XPS_Receipt.pdf',
         },
@@ -331,6 +334,66 @@ describe('Lifekeeper AI Life Assistant - Acceptance Test Suite', () => {
     expect(result.records[0].subtitle).toContain('Expires');
     expect(result.records[0].details.expirationDate).toContain('2027-05-10');
     expect(result.records[0].details.receiptDocument.name).toBe('Dell_XPS_Receipt.pdf');
-    expect(result.citations[0].url).toBe('/records?type=warranty&id=war-dell-xps');
+    expect(result.citations[0].url).toBe('/records?tab=warranties&record=war-dell-xps');
   });
+});
+
+test.each([
+  { organizationId: 'different' }, { workflowStatus: 'REJECTED' },
+  { workflowStatus: 'ARCHIVED' }, { deletedAt: new Date() },
+])('record citations omit unavailable receipts %o', async change => {
+  (prisma.personalWarranty.findMany as jest.Mock).mockResolvedValueOnce([{
+    id: 'w', product: 'Phone', receiptDocument: {
+      id: 'restricted', name: 'hidden.pdf', organizationId: TENANT_A.organizationId, ...change,
+    },
+  }]);
+  const result = await executeSearchRecords({ type: 'warranty' }, TENANT_A);
+  expect(result.records[0].details.receiptDocument).toBeNull();
+  expect(JSON.stringify(result)).not.toContain('hidden.pdf');
+});
+
+test('record search excludes inactive or snoozed reminders before applying the limit', async () => {
+  (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValueOnce([]);
+  await executeSearchRecords({ type: 'reminder', limit: 1 }, TENANT_A);
+  expect(prisma.lifeReminder.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ AND: [expect.objectContaining({
+      status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] }, OR: expect.any(Array),
+    })] }), take: 1,
+  }));
+});
+
+test('next-week bills use the account calendar, skip paid bills and avoid broad document and reminder searches', async () => {
+  jest.clearAllMocks();
+  jest.useFakeTimers().setSystemTime(new Date('2026-12-27T20:30:00Z'));
+  try {
+    (prisma.personalBill.findMany as jest.Mock).mockResolvedValueOnce([
+      { id: 'bill/', provider: 'Water', amount: 42, currency: 'EUR', dueDate: new Date('2027-01-04') },
+    ]);
+    const result = await LifeAssistantOrchestrator.process({
+      messages: [{ role: 'user', content: 'Which bills are due next week?' }],
+      context: TENANT_A, timeZone: 'Asia/Kolkata',
+    });
+    expect(prisma.personalBill.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { organizationId: TENANT_A.organizationId, paidAt: null, paymentStatus: { notIn: ['PAID', 'CANCELLED'] },
+        dueDate: { gte: new Date('2027-01-04'), lt: new Date('2027-01-11') } },
+    }));
+    expect(result.reply).toContain('2027-01-04 through 2027-01-10');
+    expect(result.citations[0].url).toBe('/records?tab=bills&record=bill%2F');
+    expect(prisma.document.findMany).not.toHaveBeenCalled();
+    expect(prisma.lifeReminder.findMany).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+test('assistant reminder citations use the profile day while preserving the original timestamp', async () => {
+  const dueDate = new Date('2032-03-01T01:00:00Z');
+  (prisma.lifeReminder.findMany as jest.Mock).mockResolvedValueOnce([
+    { id: 'one', title: 'Test', dueDate },
+    { id: 'two', title: 'All day', dueDate: new Date('2032-03-01') },
+  ]);
+  const result = await executeGetUpcomingReminders({ status: 'all' }, { ...TENANT_A, timeZone: 'America/Los_Angeles' });
+  expect(result.citations[0].subtitle).toContain('2032-02-29');
+  expect(result.citations[1].subtitle).toContain('2032-03-01');
+  expect(result.reminders[0].dueDate).toBe(dueDate.toISOString());
 });

@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireRecordUser } from '@/lib/records/api-auth';
 import { UpdateImportantDateSchema } from '@/lib/records/schemas';
-import { deleteImportantDate, updateImportantDate } from '@/lib/records/service';
+import { reminderFailure } from '@/app/api/v1/reminders/[id]/failure';
+import { InvalidRecordLinkError, deleteImportantDate, updateImportantDate } from '@/lib/records/service';
 
 export async function GET(
   _request: NextRequest,
@@ -27,10 +28,7 @@ export async function GET(
     if (!item) return NextResponse.json({ error: 'Important date not found' }, { status: 404 });
     return NextResponse.json({ success: true, item });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to fetch important date' },
-      { status: 500 }
-    );
+    return reminderFailure(error, 'Failed to fetch important date');
   }
 }
 
@@ -43,11 +41,11 @@ export async function PATCH(
     if (errorResponse || !user) return errorResponse!;
 
     const { id } = await params;
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
     const parsed = UpdateImportantDateSchema.safeParse(body);
-    if (!parsed.success) {
+    if (!parsed.success || !Object.keys(parsed.data).length) {
       return NextResponse.json(
-        { error: 'Invalid important date update', details: parsed.error.flatten() },
+        { error: 'Invalid important date update', details: parsed.success ? undefined : parsed.error.flatten() },
         { status: 400 }
       );
     }
@@ -56,8 +54,10 @@ export async function PATCH(
     if (!item) return NextResponse.json({ error: 'Important date not found' }, { status: 404 });
     return NextResponse.json({ success: true, item });
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Failed to update important date';
-    return NextResponse.json({ error: message }, { status: message.includes('not found') ? 400 : 500 });
+    if (error instanceof InvalidRecordLinkError) {
+      return NextResponse.json({ error: 'Linked record unavailable' }, { status: 400 });
+    }
+    return reminderFailure(error, 'Failed to update important date');
   }
 }
 
@@ -74,9 +74,6 @@ export async function DELETE(
     if (!deleted) return NextResponse.json({ error: 'Important date not found' }, { status: 404 });
     return NextResponse.json({ success: true, id });
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to delete important date' },
-      { status: 500 }
-    );
+    return reminderFailure(error, 'Failed to delete important date');
   }
 }

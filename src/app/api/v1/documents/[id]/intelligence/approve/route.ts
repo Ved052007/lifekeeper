@@ -27,7 +27,7 @@ export async function POST(
 
     const { id } = await params;
     if (isInboxDocumentId(id)) return NextResponse.json({ error: 'Review this document in Smart Inbox' }, { status: 409 });
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
     const parseResult = ApproveIntelligenceSchema.safeParse(body);
 
     if (!parseResult.success) {
@@ -51,13 +51,14 @@ export async function POST(
       documentId: result.document.id,
       intelligence: result.intelligence,
       createdReminder: result.createdReminder,
+      createdReminders: result.createdReminders,
       createdAsset: result.createdAsset,
     });
   } catch (error) {
     if (error instanceof ProcessingConflictError) return NextResponse.json({ error: error.message }, { status: 409 });
-    console.error('Error in POST /api/v1/documents/[id]/intelligence/approve:', error);
+    console.error('Document approval failed');
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Internal server error' },
+      { error: 'Unable to approve this document. Refresh and try again.' },
       { status: 500 }
     );
   }

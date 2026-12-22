@@ -102,7 +102,7 @@
 - The local policy fixture exercised capture, review and confirmation, document versions, Action Center, reminder edits, readiness, graph context and evidence again. Worker deduplication and failed processing recovery passed.
 - The Vault detail and its review form, the populated dashboard and the assistant were checked in Chromium with synthetic data. The browser checks cover labels, focus, reflow and selected visual states. Hosted account, payment and model workflows remain **UNVERIFIED**. [Results](VERIFICATION.md#loop-15-comprehensive-testing--final-visual-refinement).
 
-## Loop 16 independently rechecked features
+## Earlier release independently rechecked features
 
 - The release candidate replayed the policy from capture through confirmed links, comparison history, native reminders, readiness and evidence. The same app routes exercised unavailable providers, duplicate and failed jobs, and generic database interruption responses.
 - Audit detail, correlation and export were checked against two synthetic workspaces. Platform operations denied ordinary accounts. Archive restore, share revocation and the descendant-move check passed in the migrated database fixture.

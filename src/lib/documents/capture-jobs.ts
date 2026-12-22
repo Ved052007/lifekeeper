@@ -142,6 +142,9 @@ export async function claimCapture(id: string, organizationId: string, targetId:
     }
     if (!run || run.organizationId !== organizationId || run.targetId !== targetId ||
         !['QUEUED', 'DELIVERED'].includes(run.state)) return null;
+    // A delayed duplicate of the previous delivery cannot bypass retry backoff.
+    // DELIVERED uses dueAt as a dispatch lease and is immediately claimable.
+    if (run.state === 'QUEUED' && run.dueAt > new Date()) return null;
     const claimed = await tx.documentCapture.update({ where: { id }, data: {
       state: 'RUNNING', dueAt: later(processingLease), leaseToken: randomUUID(),
       attempts: Math.max(1, run.attempts),
@@ -156,8 +159,9 @@ export async function claimCapture(id: string, organizationId: string, targetId:
 }
 
 export async function deferCapture(run: DocumentCapture) {
-  await prisma.documentCapture.updateMany({
+  const result = await prisma.documentCapture.updateMany({
     where: { id: run.id, organizationId: run.organizationId, state: 'RUNNING', leaseToken: run.leaseToken },
     data: { state: 'QUEUED', dueAt: later(30_000 * run.attempts), leaseToken: null },
   });
+  return result.count === 1;
 }

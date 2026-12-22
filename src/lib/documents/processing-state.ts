@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import type { PrismaClient } from '@prisma/client';
+import type { Document, Prisma, PrismaClient } from '@prisma/client';
 
 export type ProcessingStatusValue =
   | 'PENDING'
@@ -42,6 +42,12 @@ export class ProcessingConflictError extends Error {
   }
 }
 
+export function processingJson(value: object): Prisma.InputJsonObject {
+  return JSON.parse(JSON.stringify(value));
+}
+
+export function jsonObject(val: Prisma.JsonValue): Prisma.JsonObject;
+export function jsonObject(val: unknown): Record<string, unknown>;
 export function jsonObject(val: unknown): Record<string, unknown> {
   if (val && typeof val === 'object' && !Array.isArray(val)) {
     return { ...(val as Record<string, unknown>) };
@@ -70,7 +76,8 @@ export function mergeProcessingEvents(
 
 export function processingSnapshot(raw: unknown): ProcessingSnapshot {
   const obj = jsonObject(raw);
-  const statusRaw = (obj.currentStatus ?? obj.status ?? 'PENDING') as string;
+  const rawStatus = obj.currentStatus ?? obj.status;
+  const statusRaw = typeof rawStatus === 'string' ? rawStatus : 'PENDING';
   const currentStatus = (
     ['PENDING', 'QUEUED', 'PROCESSING', 'VECTORIZING', 'COMPLETED', 'FAILED', 'CANCELLED', 'PARTIAL'].includes(
       statusRaw.toUpperCase()
@@ -120,7 +127,8 @@ export function processingTransition(
     success: nextStatus !== 'FAILED' && nextStatus !== 'CANCELLED' && nextStatus !== 'PARTIAL',
   };
 
-  const { history: _legacyHistory, ...currentRest } = current as Record<string, unknown>;
+  const currentRest = { ...current };
+  delete currentRest.history;
 
   return {
     ...currentRest,
@@ -156,7 +164,7 @@ export function assertProcessingRun(rawProcessing: unknown, expectedRunId?: stri
 
 export async function processingTransaction<T>(
   prismaClient: PrismaClient,
-  fn: (tx: any) => Promise<T>
+  fn: (tx: Prisma.TransactionClient) => Promise<T>
 ): Promise<T> {
   if (typeof prismaClient.$transaction === 'function') {
     const isTest = process.env['NODE_ENV'] === 'test';
@@ -166,7 +174,7 @@ export async function processingTransaction<T>(
       : { isolationLevel: 'Serializable' as const, maxWait: 10000, timeout: 20000 };
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        return await (prismaClient as any).$transaction(async (tx: any) => fn(tx), txOptions);
+        return await prismaClient.$transaction(fn, txOptions);
       } catch (error) {
         if ((error as { code?: string } | null)?.code === 'P2034' && attempt < maxAttempts) {
           if (!isTest) {
@@ -181,13 +189,17 @@ export async function processingTransaction<T>(
   return fn(prismaClient);
 }
 
+async function processingClient() {
+  const { prisma, db } = await import('@/lib/db');
+  return prisma ?? db;
+}
+
 export async function updateProcessingState(
   documentId: string,
   updater: (current: ProcessingSnapshot) => ProcessingSnapshot | Promise<ProcessingSnapshot>,
   organizationId?: string
 ): Promise<{ id: string; processing: ProcessingSnapshot }> {
-  const dbModule = (await import('@/lib/db')) as Record<string, any>;
-  const prisma = dbModule.prisma ?? dbModule.db;
+  const prisma = await processingClient();
   return processingTransaction(prisma, async (tx) => {
     const existing = await tx.document.findFirst({
       where: {
@@ -207,7 +219,7 @@ export async function updateProcessingState(
     const updated = await tx.document.update({
       where: { id: existing.id },
       data: {
-        processing: JSON.parse(JSON.stringify(next)),
+        processing: processingJson(next),
         updatedAt: new Date(),
       },
       select: { id: true, processing: true },
@@ -223,11 +235,10 @@ export async function updateProcessingState(
 export async function updateProcessingDocument(
   documentId: string,
   organizationId: string,
-  transform: (current: Record<string, any>) => Record<string, any> | Promise<Record<string, any>>,
+  transform: (current: Document) => Record<string, unknown> | Promise<Record<string, unknown>>,
   expectedRunId?: string
-): Promise<any> {
-  const dbModule = (await import('@/lib/db')) as Record<string, any>;
-  const prisma = dbModule.prisma ?? dbModule.db;
+): Promise<Document> {
+  const prisma = await processingClient();
   return processingTransaction(prisma, async (tx) => {
     const existing = await tx.document.findFirst({
       where: { id: documentId, organizationId, deletedAt: null },
@@ -238,7 +249,7 @@ export async function updateProcessingDocument(
     }
 
     assertProcessingRun(existing.processing, expectedRunId);
-    const patch = await transform(existing as Record<string, any>);
+    const patch = await transform(existing);
     const sanitizedPatch = JSON.parse(JSON.stringify(patch ?? {}));
 
     return tx.document.update({

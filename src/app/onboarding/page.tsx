@@ -84,7 +84,9 @@ export default function OnboardingPage() {
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || isUploading) return;
+    // Keep the File in state, but let choosing the same file trigger a retry.
+    e.currentTarget.value = '';
 
     setUploadedFile(file);
     setIsUploading(true);
@@ -97,17 +99,20 @@ export default function OnboardingPage() {
       const res = await fetch('/api/v1/documents/upload', {
         method: 'POST',
         body: formData,
+        signal: AbortSignal.timeout(90_000),
       });
 
-      if (res.ok) {
-        setUploadSuccess(true);
+      const result = await res.json().catch(() => null);
+      if (!res.ok) {
+        setUploadError(typeof result?.error === 'string' ? result.error :
+          `Upload failed (${res.status}). You can continue setup and upload from the Vault later.`);
+      } else if (typeof result?.id !== 'string' || !result.id.trim()) {
+        setUploadError('Upload could not be confirmed. Check your Vault before retrying.');
       } else {
-        const errBody = await res.json().catch(() => ({}));
-        setUploadError(errBody.error || `Upload failed (${res.status}). You can continue setup and upload from the Vault later.`);
+        setUploadSuccess(true);
       }
-    } catch (err) {
-      console.warn('Onboarding upload notice:', err);
-      setUploadError('Unable to upload right now. You can continue setup and upload from the Vault later.');
+    } catch {
+      setUploadError('Upload interrupted. Check your Vault before retrying or continue setup.');
     } finally {
       setIsUploading(false);
     }
@@ -127,6 +132,7 @@ export default function OnboardingPage() {
         </div>
 
         <button
+          disabled={isUploading}
           onClick={completeOnboarding}
           className="text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer min-h-11 px-3 rounded-md hover:bg-muted"
         >
@@ -240,6 +246,7 @@ export default function OnboardingPage() {
                     </span>
                     <input
                       type="file"
+                      disabled={isUploading}
                       onChange={handleFileUpload}
                       className="hidden"
                       accept=".pdf,.png,.jpg,.jpeg,.docx"
@@ -251,13 +258,13 @@ export default function OnboardingPage() {
                     </div>
                   )}
                   {uploadSuccess && (
-                    <div className="mt-3 flex items-center justify-center gap-1.5 text-xs text-forest font-medium">
+                    <div role="status" className="mt-3 flex items-center justify-center gap-1.5 text-xs text-forest font-medium">
                       <Check className="size-4" />
                       <span>Document securely deposited!</span>
                     </div>
                   )}
                   {uploadError && (
-                    <div className="mt-3 text-xs text-destructive font-medium">
+                    <div role="alert" className="mt-3 text-xs text-destructive font-medium">
                       {uploadError}
                     </div>
                   )}
@@ -364,6 +371,7 @@ export default function OnboardingPage() {
                 <Button
                   variant="outline"
                   size="sm"
+                  disabled={isUploading}
                   onClick={() => setCurrentStep(prev => prev - 1)}
                   className="flex items-center gap-1.5 text-xs h-9 cursor-pointer"
                 >
@@ -378,6 +386,7 @@ export default function OnboardingPage() {
                 <Button
                   variant="forest"
                   size="sm"
+                  disabled={isUploading}
                   onClick={() => setCurrentStep(prev => prev + 1)}
                   className="flex items-center gap-1.5 text-xs h-9 cursor-pointer shadow-subtle"
                 >

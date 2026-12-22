@@ -76,8 +76,8 @@ export async function replayPolicy({ require, request, database, report, browser
   assert.equal(subscriptions.find(row => row.name === 'Fixture zero price').price, 0);
   assert.equal(bills.find(row => row.provider === 'Fixture foreign currency').currency, 'EUR');
   step('Legacy archived document stayed excluded, zero price and EUR bill remained intact');
-  const asset = (await request(`${records}/assets`, { body: { name: 'Synthetic vehicle', identifier: vin }, status: 201 })).item;
-  const foreignAsset = (await request(`${records}/assets`, { body: { name: 'Synthetic vehicle', identifier: vin }, actor: 'foreign', status: 201 })).item;
+  const asset = (await request(`${records}/assets`, { body: { name: 'Synthetic vehicle', identifier: vin, currency: 'USD' }, status: 201 })).item;
+  const foreignAsset = (await request(`${records}/assets`, { body: { name: 'Synthetic vehicle', identifier: vin, currency: 'USD' }, actor: 'foreign', status: 201 })).item;
   assert.notEqual(asset.id, foreignAsset.id);
   const firstBytes = await policy(day(-30), day(10), '420.00', '500.00');
   const currentBytes = await policy(day(-2), day(25), '470.00', '700.00');

@@ -1,6 +1,7 @@
 /** @jest-environment jsdom */
 import '@testing-library/jest-dom'
 import React from 'react'
+import { renderToString } from 'react-dom/server'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { VaultDocumentReview } from '@/components/documents/vault-document-review'
 
@@ -24,14 +25,30 @@ function review() {
     initialDocument={{ name: 'Sample.txt', analysis: { intelligence } }} />)
 }
 
-test('keeps renewal and expiration separate and previews one seven-day alert in priority order', () => {
+test('previews each separate seven-day alert before and after removing a deadline', () => {
   review()
   expect(screen.getByText(/payment due date .*2028-02-23/i)).toBeVisible()
+  expect(screen.getByText(/renewal date .*2028-03-25/i)).toBeVisible()
+  expect(screen.getByText(/expiration date .*2028-04-24/i)).toBeVisible()
+  expect(screen.queryByText(/% confidence/)).not.toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Payment Due Date'), { target: { value: '' } })
   expect(screen.getByText(/renewal date .*2028-03-25/i)).toBeVisible()
   fireEvent.change(screen.getByLabelText('Renewal Date'), { target: { value: '' } })
   expect(screen.getByLabelText('Expiration Date')).toHaveValue('2028-05-01')
   expect(screen.getByText(/expiration date .*2028-04-24/i)).toBeVisible()
+})
+
+test('reports only the new reminders when another deadline was already scheduled', async () => {
+  global.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      intelligence: { ...intelligence, reviewStatus: 'APPROVED', linkedReminderId: 'r1' },
+      createdReminder: { id: 'r1' }, createdReminders: [{ id: 'r1' }, { id: 'r2' }],
+    }),
+  })
+  review()
+  fireEvent.click(screen.getByRole('button', { name: 'Approve & Create Records' }))
+  expect(await screen.findByText('Approved. Created 2 reminders.')).toBeVisible()
 })
 
 test('approval locks edits, leaves citations and conversion available and reports only created records', async () => {
@@ -82,4 +99,15 @@ test('editing approved details is explicit, cancellable and tied to the saved re
     previousReview: reviewedAt, createAsset: false, createReminder: false, summary: 'Corrected',
   })
   expect(summary).toHaveAttribute('readonly')
+})
+
+test('server-rendered deadline fields are read-only until the review is interactive', () => {
+  const host = document.createElement('div')
+  host.innerHTML = renderToString(<VaultDocumentReview documentId="test-doc"
+    initialDocument={{ name: 'Sample.txt', analysis: { intelligence } }} />)
+  const fields = host.querySelectorAll<HTMLInputElement>('input[type="date"]')
+  expect(fields).toHaveLength(4)
+  fields.forEach(input => expect(input.readOnly).toBe(true))
+  review()
+  expect(screen.getByLabelText('Payment Due Date')).not.toHaveAttribute('readonly')
 })

@@ -3,7 +3,7 @@ import { reminderEmailConfigured } from '@/lib/reminders/email';
 import { InvalidRecordLinkError } from '@/lib/records/service';
 import { requireRecordUser } from '@/lib/records/api-auth';
 import { CreateReminderInputSchema, ListRemindersQuerySchema } from '@/lib/reminders/types';
-import { listReminders, createReminder } from '@/lib/reminders/service';
+import { listReminders, createReminder, getUserNotificationPreferences } from '@/lib/reminders/service';
 
 export async function GET(request: NextRequest) {
   try {
@@ -24,12 +24,11 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    const result = await listReminders(user.organizationId, parsed.data);
-    return NextResponse.json({ success: true, ...result, emailAvailable: reminderEmailConfigured() });
-  } catch (error) {
-    console.error('GET /api/v1/reminders error:', error);
+    const result = await listReminders(user.organizationId, parsed.data, user.timezone);
+    return NextResponse.json({ success: true, ...result, timeZone: user.timezone ?? null, emailAvailable: reminderEmailConfigured() });
+  } catch {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to fetch reminders' },
+      { error: 'Failed to fetch reminders' },
       { status: 500 }
     );
   }
@@ -49,7 +48,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const item = await createReminder(user.organizationId, user.id, parsed.data);
+    if (body.reminderLeadDays === undefined) {
+      const preferences = await getUserNotificationPreferences(user.id, user.organizationId);
+      parsed.data.reminderLeadDays = preferences.defaultLeadDays;
+    }
+    const item = await createReminder(user.organizationId, user.id, parsed.data, undefined, user.timezone);
     return NextResponse.json({ success: true, item }, { status: 201 });
   } catch (error) {
     if (error instanceof InvalidRecordLinkError) {

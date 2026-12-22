@@ -11,8 +11,14 @@ const migrations = readdirSync(migrationsRoot, { withFileTypes: true })
   .filter(entry => entry.isDirectory()).map(entry => entry.name).sort().map(name => ({
     name, sql: readFileSync(path.join(migrationsRoot, name, 'migration.sql'), 'utf8'),
   }));
-const forward = migrations.pop();
-assert.equal(forward.name, '20261209110000_evidence_source_reviews');
+const firstReview = migrations.findIndex(m => m.name === '20261209110000_evidence_source_reviews');
+assert.ok(firstReview > 0);
+const forward = migrations.splice(firstReview);
+assert.ok(forward.some(m => m.name === '20261222090000_assistant_lexical_index'));
+const indexes = async db => (await db.query(`SELECT indexname FROM pg_indexes
+  WHERE schemaname = 'public' AND tablename = 'documents'
+    AND indexname IN ('documents_assistant_long','documents_assistant_terms') ORDER BY indexname`))
+  .rows.map(row => row.indexname);
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const fixture = Buffer.from('Synthetic incident policy\nRecorded expiry date: 2027-03-31\n');
 const hash = digest(fixture);
@@ -56,7 +62,9 @@ try {
       await assert.rejects(db.query('SELECT "incidentDate" FROM life_evidence_packs'), { code: '42703' });
       assert.deepEqual(await readSelections(db), selections);
     }
-    await db.transaction(tx => tx.exec(forward.sql));
+    assert.deepEqual(await indexes(db), []);
+    for (const migration of forward) await db.transaction(tx => tx.exec(migration.sql));
+    assert.deepEqual(await indexes(db), ['documents_assistant_long', 'documents_assistant_terms']);
     assert.deepEqual(await readSelections(db), selections);
     const { rows } = await db.query(`SELECT "incidentDate", "reviewedSource", "staleReason" FROM life_evidence_packs
       JOIN life_evidence_documents USING ("organizationId", "collectionId")`);
@@ -68,8 +76,9 @@ try {
     assert.equal(digest(readFileSync(backupFile)), hash);
     console.log(`${step}: selections, redaction ranges, original digest and role restrictions passed`);
   }
-  writeFileSync(path.join(output, 'phase-seven-restore.json'), JSON.stringify({ migration: forward.name,
-    migrationSha256: digest(forward.sql), schemaBackupBytes: archive.length, schemaBackupSha256: digest(archive),
+  writeFileSync(path.join(output, 'phase-seven-restore.json'), JSON.stringify({
+    migrations: forward.map(m => ({ name: m.name, sha256: digest(m.sql) })),
+    schemaBackupBytes: archive.length, schemaBackupSha256: digest(archive),
     originalSha256: hash, selectionsPreserved: selections.length }, null, 2));
 } finally {
   await db.close();

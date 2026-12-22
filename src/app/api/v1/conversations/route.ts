@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
-import { conversationSchema } from '@/lib/chat/conversation-schema';
+import { readConversation } from '@/lib/chat/conversation-schema';
 export async function GET(request: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -15,8 +15,8 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  const parsed = conversationSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return NextResponse.json({ error: 'Invalid conversation' }, { status: 400 });
-  const conversation = await prisma.conversation.create({ data: { organizationId: user.organizationId, userId: user.id, title: parsed.data.title || 'New conversation', messages: parsed.data.messages as any } });
+  const parsed = await readConversation(request);
+  if (parsed instanceof Response) return parsed;
+  const conversation = await prisma.conversation.create({ data: { organizationId: user.organizationId, userId: user.id, title: parsed.title || 'New conversation', messages: parsed.messages as object[] } });
   return NextResponse.json({ conversation }, { status: 201 });
 }

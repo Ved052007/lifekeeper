@@ -1,29 +1,20 @@
 import { NextResponse } from 'next/server'
-import { prisma } from '@/lib/prisma'
+import { databaseProbe } from '@/lib/monitoring/database-probe'
 
 export const dynamic = 'force-dynamic'
 
-async function databaseIsAvailable() {
-  try {
-    const rows = await prisma.$queryRaw<Array<{ ready: number }>>`SELECT 1 AS ready`
-    return rows[0]?.ready === 1
-  } catch {
-    return false
-  }
-}
-
 export async function GET() {
-  const healthy = await databaseIsAvailable()
+  const { healthy, requestId } = await databaseProbe()
   return NextResponse.json(
     { status: healthy ? 'healthy' : 'unhealthy' },
-    { status: healthy ? 200 : 503, headers: { 'Cache-Control': 'no-store' } }
+    { status: healthy ? 200 : 503, headers: { 'Cache-Control': 'no-store', 'X-Request-Id': requestId } }
   )
 }
 
 export async function HEAD() {
-  const healthy = await databaseIsAvailable()
+  const { healthy, requestId } = await databaseProbe()
   return new NextResponse(null, {
     status: healthy ? 200 : 503,
-    headers: { 'Cache-Control': 'no-store' },
+    headers: { 'Cache-Control': 'no-store', 'X-Request-Id': requestId },
   })
 }

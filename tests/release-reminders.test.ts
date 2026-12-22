@@ -8,7 +8,7 @@ test('calendar days resolve in the account time zone and explicit offsets are re
   expect(reminderDate('on 2028-02-29')).toBe('2028-02-29T00:00:00.000Z');
   expect(reminderDate('on 2027-06-15T09:00+05:30')).toBe('2027-06-15T03:30:00.000Z');
 });
-test.each(['tomorrow', 'sometime', 'on 2027-02-29', '2028-01-01 or 2028-01-02', '2028-01-01 at 10am'])(
+test.each(['tomorrow', 'sometime', '2027-01-01T24:00Z', 'on 2027-02-29', '2028-01-01 or 2028-01-02', '2028-01-01 at 10am'])(
   'asks for clarification instead of guessing %s', message => expect(reminderDate(message)).toBeNull()
 );
 test('email requires a configured sender and an actual provider receipt', async () => {

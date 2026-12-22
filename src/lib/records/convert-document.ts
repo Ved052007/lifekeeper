@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client';
+import { formatRecordCurrency } from './spending';
+import { deadlineDay, deadlineId, documentReminderFields, documentReminderIndex } from '@/lib/reminders/deadlines';
 import { prisma } from '@/lib/db';
 import { jsonObject } from '@/lib/documents/processing-state';
 import type { ConvertDocumentToRecordInput, RecordTargetType } from './schemas';
@@ -29,7 +31,7 @@ async function convertInTransaction(
   input: ConvertDocumentToRecordInput,
 ) {
   const document = await tx.document.findFirst({
-    where: { id: documentId, organizationId, deletedAt: null },
+    where: { id: documentId, organizationId, deletedAt: null, organization: { deletedAt: null } },
   });
 
   if (!document) {
@@ -41,12 +43,37 @@ async function convertInTransaction(
 
   // Strict approval gate: never create personal records from unapproved AI extraction
   const isApproved =
-    document.workflowStatus === 'APPROVED' || intel.reviewStatus === 'APPROVED';
+    document.workflowStatus === 'APPROVED' &&
+    (intel.reviewStatus === undefined || intel.reviewStatus === 'APPROVED');
 
   if (!isApproved) {
     throw new Error(
       'Document intelligence must be explicitly reviewed and approved before converting it into a personal record.'
     );
+  }
+
+  let reminderSkipped: 'existing' | 'ineligible' | null = null;
+  type Kind = 'due_date' | 'renewal_date' | 'expiration_date';
+  async function schedule(kind: Kind, data: Parameters<typeof createImportantDate>[2],
+    options: NonNullable<Parameters<typeof createImportantDate>[5]>) {
+    const day = data.dueDate.toISOString().slice(0, 10);
+    const id = deadlineId(organizationId, documentId, kind, day);
+    const rows = await tx.lifeReminder.findMany({
+      where: { organizationId, OR: [{ documentId }, { id }] },
+      select: documentReminderFields,
+    });
+    const existing = documentReminderIndex(organizationId, rows)(documentId, kind, day, {
+      dueDate: deadlineDay(jsonObject(intel.dueDate).value),
+      renewalDate: deadlineDay(jsonObject(intel.renewalDate).value),
+      expirationDate: deadlineDay(jsonObject(intel.expirationDate).value),
+    });
+    if (existing) {
+      reminderSkipped = 'existing';
+      return null;
+    }
+    return createImportantDate(organizationId, userId, {
+      ...data, reminderChannels: { inApp: true, email: false },
+    }, tx, id, { ...options, deadlineKind: kind });
   }
 
   let createdRecord: CreatedRecord;
@@ -68,27 +95,30 @@ async function convertInTransaction(
       href: '/subscriptions',
     });
 
-    if (input.createImportantDate && createdRecord.nextPaymentDate) {
-      createdImportantDate = await createImportantDate(organizationId, userId, {
-        title: `${createdRecord.name} renewal (${createdRecord.provider})`,
+    if (input.createImportantDate && (input.data.status !== 'ACTIVE' || !createdRecord.nextPaymentDate ||
+        (input.data.startDate && createdRecord.nextPaymentDate < input.data.startDate))) {
+      reminderSkipped = 'ineligible';
+    } else if (input.createImportantDate && createdRecord.nextPaymentDate) {
+      createdImportantDate = await schedule('renewal_date', {
+        title: `${createdRecord.name} ${createdRecord.billingFrequency === 'ONE_TIME' ? 'payment' : 'renewal'} (${createdRecord.provider})`,
         dueDate: createdRecord.nextPaymentDate,
-        description: `Next ${createdRecord.billingFrequency.toLowerCase()} payment: ${createdRecord.currency} ${createdRecord.price.toFixed(2)}`,
+        description: `Next ${createdRecord.billingFrequency.toLowerCase()} payment: ${formatRecordCurrency(createdRecord.price, createdRecord.currency)}`,
         category: 'TAXES_FINANCE',
         status: 'UPCOMING',
         priority: 'MEDIUM',
         reminderLeadDays: 7,
         isRecurring: createdRecord.billingFrequency !== 'ONE_TIME',
-        recurrenceRule: createdRecord.billingFrequency,
+        recurrenceRule: createdRecord.billingFrequency === 'ONE_TIME' ? null : createdRecord.billingFrequency,
         documentId,
         subscriptionId: createdRecord.id,
         assetId: null,
         billId: null,
         warrantyId: null,
-      }, tx, undefined, {
+      }, {
         verifiedDocumentIds: [documentId],
         verifiedRecordIds: { subscriptionId: createdRecord.id },
       });
-      newlyLinkedEntries.push({
+      if (createdImportantDate) newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
         title: createdImportantDate.title,
@@ -108,27 +138,29 @@ async function convertInTransaction(
       href: '/records?tab=bills',
     });
 
-    if (input.createImportantDate && createdRecord.dueDate) {
-      createdImportantDate = await createImportantDate(organizationId, userId, {
+    if (input.createImportantDate && (input.data.paidAt || ['PAID', 'CANCELLED'].includes(input.data.paymentStatus))) {
+      reminderSkipped = 'ineligible';
+    } else if (input.createImportantDate && createdRecord.dueDate) {
+      createdImportantDate = await schedule('due_date', {
         title: `Pay ${createdRecord.provider} bill`,
         dueDate: createdRecord.dueDate,
-        description: `Amount due: ${createdRecord.currency} ${createdRecord.amount.toFixed(2)}`,
+        description: `Amount due: ${formatRecordCurrency(createdRecord.amount, createdRecord.currency)}`,
         category: 'TAXES_FINANCE',
         status: 'UPCOMING',
         priority: 'HIGH',
         reminderLeadDays: 5,
         isRecurring: createdRecord.billingFrequency !== 'ONE_TIME',
-        recurrenceRule: createdRecord.billingFrequency,
+        recurrenceRule: createdRecord.billingFrequency === 'ONE_TIME' ? null : createdRecord.billingFrequency,
         documentId,
         billId: createdRecord.id,
         assetId: null,
         subscriptionId: null,
         warrantyId: null,
-      }, tx, undefined, {
+      }, {
         verifiedDocumentIds: [documentId],
         verifiedRecordIds: { billId: createdRecord.id },
       });
-      newlyLinkedEntries.push({
+      if (createdImportantDate) newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
         title: createdImportantDate.title,
@@ -148,7 +180,7 @@ async function convertInTransaction(
     });
 
     if (input.createImportantDate && createdRecord.expirationDate) {
-      createdImportantDate = await createImportantDate(organizationId, userId, {
+      createdImportantDate = await schedule('expiration_date', {
         title: `${createdRecord.product} warranty expires`,
         dueDate: createdRecord.expirationDate,
         description: createdRecord.warrantyDuration
@@ -165,11 +197,11 @@ async function convertInTransaction(
         assetId: null,
         subscriptionId: null,
         billId: null,
-      }, tx, undefined, {
+      }, {
         verifiedDocumentIds: [documentId],
         verifiedRecordIds: { warrantyId: createdRecord.id },
       });
-      newlyLinkedEntries.push({
+      if (createdImportantDate) newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
         title: createdImportantDate.title,
@@ -212,7 +244,7 @@ async function convertInTransaction(
     linkedAssetId = createdRecord.id;
 
     if (input.createImportantDate && createdWarranty?.expirationDate) {
-      createdImportantDate = await createImportantDate(organizationId, userId, {
+      createdImportantDate = await schedule('expiration_date', {
         title: `${createdRecord.name} warranty expires`,
         dueDate: createdWarranty.expirationDate,
         description: `Linked warranty expiration for ${createdRecord.name}.`,
@@ -227,14 +259,14 @@ async function convertInTransaction(
         warrantyId: createdWarranty.id,
         subscriptionId: null,
         billId: null,
-      }, tx, undefined, {
+      }, {
         verifiedDocumentIds: [documentId],
         verifiedRecordIds: {
           assetId: createdRecord.id,
           warrantyId: createdWarranty.id,
         },
       });
-      newlyLinkedEntries.push({
+      if (createdImportantDate) newlyLinkedEntries.push({
         type: 'IMPORTANT_DATE',
         id: createdImportantDate.id,
         title: createdImportantDate.title,
@@ -281,6 +313,7 @@ async function convertInTransaction(
     record: createdRecord,
     createdWarranty,
     createdImportantDate,
+    reminderSkipped,
     linkedRecords: mergedLinkedRecords,
   };
 }

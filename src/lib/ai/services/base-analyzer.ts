@@ -9,41 +9,6 @@ export abstract class BaseAnalyzer {
   }
 
   /**
-   * Execute an AI request with timeout protection
-   */
-  protected async executeWithTimeout<T>(
-    promise: Promise<T>,
-    timeoutMs: number = 60000,
-    operation: string = 'AI request'
-  ): Promise<T> {
-    let timeoutId: NodeJS.Timeout;
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        console.error(`🚨 [${this.getAnalyzerName()}] TIMEOUT - ${operation} took longer than ${timeoutMs}ms`);
-        console.error(`🚨 [${this.getAnalyzerName()}] This timeout is likely causing phase 1 to hang`);
-        reject(new Error(`Timeout: ${operation} took longer than ${timeoutMs}ms`));
-      }, timeoutMs);
-    });
-
-    console.log(`⏱️ [${this.getAnalyzerName()}] Starting ${operation} with ${timeoutMs}ms timeout...`);
-
-    try {
-      const result = await Promise.race([promise, timeoutPromise]);
-      clearTimeout(timeoutId!);
-      console.log(`✅ [${this.getAnalyzerName()}] ${operation} completed in time, timeout cleared`);
-      return result;
-    } catch (error) {
-      clearTimeout(timeoutId!);
-      console.error(`❌ [${this.getAnalyzerName()}] ${operation} failed:`, {
-        errorName: error instanceof Error ? error.name : 'UnknownError',
-        errorMessage: error instanceof Error ? error.message : String(error),
-        timeoutMs: timeoutMs
-      });
-      throw error;
-    }
-  }
-
-  /**
    * Execute AI completion with standard configuration
    */
   protected async executeAICompletion(
@@ -63,11 +28,8 @@ export abstract class BaseAnalyzer {
       timeoutMs = 60000
     } = options;
 
-    console.log(`🔍 [${this.getAnalyzerName()}] Starting AI analysis`);
-    console.log(`🔍 [${this.getAnalyzerName()}] Model: ${model}, Prompt length: ${prompt.length} characters`);
-    console.log(`🔍 [${this.getAnalyzerName()}] CHECKPOINT A: About to call simpleAIClient.generateCompletion...`);
-
-    const aiRequest = simpleAIClient.generateCompletion({
+    const result = await simpleAIClient.generateCompletion({
+      signal: AbortSignal.timeout(timeoutMs),
       model,
       messages: [
         {
@@ -83,12 +45,6 @@ export abstract class BaseAnalyzer {
       temperature
     });
 
-    console.log(`🔍 [${this.getAnalyzerName()}] CHECKPOINT B: simpleAIClient.generateCompletion created, starting executeWithTimeout...`);
-    const result = await this.executeWithTimeout(aiRequest, timeoutMs, 'AI completion');
-    console.log(`🔍 [${this.getAnalyzerName()}] CHECKPOINT C: executeWithTimeout completed successfully`);
-
-    console.log(`✅ [${this.getAnalyzerName()}] AI service responded with content length: ${result.content?.length || 0}`);
-
     if (!result.content) {
       throw new Error('No response from AI service');
     }
@@ -100,7 +56,7 @@ export abstract class BaseAnalyzer {
    * Validate and sanitize string arrays
    */
   protected validateStringArray(
-    arr: any,
+    arr: unknown,
     minItems: number = 0,
     maxItems: number = 20,
     defaultItems: string[] = []
@@ -127,27 +83,9 @@ export abstract class BaseAnalyzer {
   /**
    * Validate and clamp numeric scores
    */
-  protected validateScore(score: any, defaultScore: number = 70, min: number = 0, max: number = 100): number {
-    console.log(`🔍 [${this.getAnalyzerName()}] validateScore called with:`, {
-      score,
-      scoreType: typeof score,
-      defaultScore
-    });
-
-    const numScore = Number(score);
-    console.log(`🔍 [${this.getAnalyzerName()}] Number conversion result:`, {
-      numScore,
-      isNaN: isNaN(numScore)
-    });
-
-    if (isNaN(numScore)) {
-      console.log(`🔍 [${this.getAnalyzerName()}] Score is NaN, returning default:`, defaultScore);
-      return defaultScore;
-    }
-
-    const finalScore = Math.max(min, Math.min(max, Math.round(numScore)));
-    console.log(`🔍 [${this.getAnalyzerName()}] Final validated score:`, finalScore);
-    return finalScore;
+  protected validateScore(score: unknown, defaultScore: number = 70, min: number = 0, max: number = 100): number {
+    const value = Number(score);
+    return Number.isFinite(value) ? Math.max(min, Math.min(max, Math.round(value))) : defaultScore;
   }
 
   /**
@@ -167,7 +105,6 @@ export abstract class BaseAnalyzer {
    */
   protected parseJsonResponse(response: string, fallbackData: any = {}): any {
     try {
-      console.log(`🔍 [${this.getAnalyzerName()}] Parsing response, length: ${response.length}`);
 
       // Try multiple extraction patterns for JSON
       let jsonMatch;

@@ -20,7 +20,7 @@ export const DocumentUpdateSchema = z
     tags: z.array(z.string().max(100)).optional(),
     documentType: z.nativeEnum(DocumentType).optional(),
     description: z.string().max(5000).nullable().optional(),
-    workflowStatus: z.string().optional(),
+    workflowStatus: z.enum(['DRAFT', 'REVIEW', 'APPROVED', 'REJECTED', 'ARCHIVED']).optional(),
     restore: z.boolean().optional(),
     source: z.string().optional(),
     content: z.record(z.string(), z.unknown()).optional(),

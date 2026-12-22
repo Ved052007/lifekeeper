@@ -1,156 +1,92 @@
-import { processingTransition, updateProcessingState, assertProcessingRun } from '@/lib/documents/processing-state';
-import { inngest } from "../client";
-import { documentProcessor } from "@/lib/ai/document-processor";
-import { prisma } from "@/lib/db";
+import { processingJson, processingSnapshot, processingTransaction, processingTransition } from '@/lib/documents/processing-state';
+import { inngest } from '../client';
+import { documentProcessor } from '@/lib/ai/document-processor';
+import { prisma } from '@/lib/db';
 
-/**
- * Inngest function for basic document processing (text extraction + sections only)
- * This runs as a background job when documents are uploaded
- */
+type Job = { documentId: string; organizationId: string; runId: string; userId?: string };
+
+// A delayed delivery can only act on its original workspace and run. Do not
+// write back an unchanged snapshot, since that would still bump updatedAt.
+async function transition(job: Job, target: 'PROCESSING' | 'FAILED' | 'COMPLETED', sectionsCount?: number) {
+  const { documentId, organizationId, userId, runId } = job;
+  return processingTransaction(prisma, async tx => {
+    const where = { id: documentId, organizationId, deletedAt: null };
+    const doc = await tx.document.findFirst({
+      where: { ...where, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } },
+      select: { processing: true, name: true },
+    });
+    if (!doc) return false;
+    const current = processingSnapshot(doc.processing);
+    if (current.runId !== runId) return false;
+    const failed = target === 'FAILED';
+    if (target === 'COMPLETED') {
+      // The processor committed the result and COMPLETED in one transaction.
+      if (current.currentStatus !== 'COMPLETED') return false;
+    } else {
+      if (!['QUEUED', 'PROCESSING'].includes(current.currentStatus)) return false;
+      if (target === 'PROCESSING' && current.currentStatus === 'PROCESSING') return true;
+      const next = processingTransition(current, target, failed ? 'Basic processing failed' : null);
+      await tx.document.update({ where, data: { processing: processingJson(next) } });
+    }
+
+    if (userId && target !== 'PROCESSING') {
+      const user = await tx.user.findFirst({ where: { id: userId, organizationId, deletedAt: null }, select: { id: true } });
+      if (user) await tx.notification.create({
+        data: {
+          organizationId, userId,
+          type: failed ? 'WARNING' : 'SUCCESS',
+          title: failed ? 'Document Processing Failed' : 'Document Upload Complete',
+          message: failed ? 'A document could not be processed. Check its status in the vault.'
+            : '"' + doc.name + '" has been processed and is ready for review',
+          metadata: { documentId, processingType: 'basic', runId, ...(failed ? {} : { sectionsCount }) },
+          priority: failed ? 'HIGH' : 'LOW', category: 'GENERAL',
+        },
+      });
+    }
+    return true;
+  });
+}
+
 export const processDocumentBasic = inngest.createFunction(
   {
-    id: "process-document-basic",
-    name: "Process Document Basic",
+    id: 'process-document-basic',
+    name: 'Process Document Basic',
     retries: 3,
+    idempotency: 'event.data.runId',
     cancelOn: [{ event: 'document/process.cancelled', if: 'async.data.documentId == event.data.documentId && async.data.organizationId == event.data.organizationId && (!async.data.runId || async.data.runId == event.data.runId)' }],
-    concurrency: {
-      limit: 5, // Process max 5 documents concurrently (plan limit)
+    concurrency: { limit: 5 },
+    onFailure: async ({ event, step }) => {
+      const job = event.data.event.data;
+      const { documentId, organizationId, runId } = job;
+      if (!documentId || !organizationId || !runId) return;
+      const failed = await step.run('update-document-failed', () => transition(job, 'FAILED'));
+      if (failed) await step.sendEvent('send-failure-event', {
+        name: 'document/process-basic.failed',
+        data: { documentId, organizationId, runId, error: 'Basic processing failed' },
+      });
     },
   },
-  { event: "document/process-basic.requested" },
+  { event: 'document/process-basic.requested' },
   async ({ event, step }) => {
-    const { documentId, organizationId, userId, runId } = event.data;
-    if (!documentId || !organizationId) throw new Error('Basic processing requires a scoped document');
+    const { documentId, organizationId, runId } = event.data;
+    if (!documentId || !organizationId || !runId) throw new Error('Basic processing requires a scoped run');
     const startTime = Date.now();
-    let documentName = 'document';
-
-    try {
-      // Step 1: Verify document exists and update status
-      const document = await step.run("fetch-and-update-document", async () => {
-        const doc = await prisma.document.findFirst({
-          where: {
-            id: documentId,
-            organizationId: organizationId,
-            deletedAt: null,
-          },
-          select: { name: true },
-        });
-
-        if (!doc) {
-          throw new Error(`Document ${documentId} not found`);
-        }
-
-        // Update status to processing
-        await updateProcessingState(documentId, current => { assertProcessingRun(current, runId); return processingTransition(current, 'PROCESSING'); }, organizationId);
-
-        return doc;
-      });
-
-      documentName = document.name;
-
-      // Step 2: Process document with basic AI analysis
-      const processingResult = await step.run("process-basic-content", async () => {
-        const result = await documentProcessor.processDocumentBasic(
-          documentId,
-          (step: string, progress: number) => {
-            console.log(`📊 Basic Processing [${documentId}]: ${step} - ${progress}%`);
-          },
-          runId
-        );
-
-        if (!result.success) {
-          throw new Error(result.error || 'Basic processing failed');
-        }
-
-        return { sectionsCount: result.aiData?.structure.sections.length || 0 };
-      });
-
-      // Step 3: Send completion event
-      await step.sendEvent("send-completion-event", {
-        name: "document/process-basic.completed",
-        data: {
-          documentId,
-          organizationId,
-          processingTime: Date.now() - startTime,
-          sectionsCount: processingResult.sectionsCount,
-        },
-      });
-
-      // Step 4: Create notification if user is specified
-      if (userId) {
-        await step.run("create-notification", async () => {
-          const user = await prisma.user.findFirst({ where: { id: userId, organizationId, deletedAt: null }, select: { id: true } });
-          if (!user) return;
-          await prisma.notification.create({
-            data: {
-              organizationId,
-              userId,
-              type: 'SUCCESS',
-              title: 'Document Upload Complete',
-              message: `"${document.name}" has been processed and is ready for review`,
-              metadata: {
-                documentId,
-                processingType: 'basic',
-                sectionsCount: processingResult.sectionsCount,
-              },
-              priority: 'LOW',
-              category: 'GENERAL',
-            },
-          });
-        });
-      }
-
-      return {
-        success: true,
-        documentId,
-        processingType: 'basic',
-        sectionsExtracted: processingResult.sectionsCount,
-        processingTime: Date.now() - startTime,
-      };
-
-    } catch (error) {
-      console.error(`❌ Basic processing failed for document ${documentId}:`, error);
-
-      // Update document status to failed
-      await step.run("update-document-failed", async () => {
-        await updateProcessingState(documentId, current => (runId && current.runId !== runId) || !['PROCESSING', 'QUEUED'].includes(current.currentStatus)
-          ? current : processingTransition(current, 'FAILED', 'Basic processing failed'), organizationId);
-      });
-
-      // Send failure event
-      await step.sendEvent("send-failure-event", {
-        name: "document/process-basic.failed",
-        data: {
-          documentId,
-          organizationId,
-          error: 'Basic processing failed',
-        },
-      });
-
-      // Create error notification if user is specified
-      if (userId) {
-        await step.run("create-error-notification", async () => {
-          const user = await prisma.user.findFirst({ where: { id: userId, organizationId, deletedAt: null }, select: { id: true } });
-          if (!user) return;
-          await prisma.notification.create({
-            data: {
-              organizationId,
-              userId,
-              type: 'WARNING',
-              title: 'Document Processing Failed',
-              message: `Failed to process "${documentName}"`,
-              metadata: {
-                documentId,
-                processingType: 'basic',
-              },
-              priority: 'HIGH',
-              category: 'GENERAL',
-            },
-          });
-        });
-      }
-
-      throw error;
-    }
+    const claimed = await step.run('fetch-and-update-document', () => transition(event.data, 'PROCESSING'));
+    if (!claimed) return { skipped: true };
+    const result = await step.run('process-basic-content', async () => {
+      const processed = await documentProcessor.processDocumentBasic(documentId, organizationId, runId);
+      if (processed.skipped) return null;
+      if (!processed.success) throw new Error('Basic processing failed');
+      return { sectionsCount: processed.aiData?.structure.sections.length || 0 };
+    });
+    if (!result) return { skipped: true };
+    const current = await step.run('create-notification', () => transition(event.data, 'COMPLETED', result.sectionsCount));
+    if (!current) return { skipped: true };
+    const processingTime = Date.now() - startTime;
+    await step.sendEvent('send-completion-event', {
+      name: 'document/process-basic.completed',
+      data: { documentId, organizationId, runId, processingTime, sectionsCount: result.sectionsCount },
+    });
+    return { success: true, documentId, processingType: 'basic', sectionsExtracted: result.sectionsCount, processingTime };
   }
 );

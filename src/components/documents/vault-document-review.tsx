@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react'
 import Link from 'next/link'
+import { useMounted } from '@/hooks/use-mounted'
 import { isInboxDocumentId } from '@/lib/inbox/contracts'
 import {
   CheckCircle2,
@@ -69,48 +70,20 @@ const CLASSIFICATION_OPTIONS: { value: DocumentClassification; label: string; ic
   { value: 'OTHER', label: 'Other Life Document', icon: '📁' },
 ]
 
-function ConfidencePill({
-  confidence,
-  sourceText,
-  onShowCitation,
-}: {
-  confidence?: number
+function SourceLink({ sourceText, onShowCitation }: {
   sourceText?: string | null
   onShowCitation: (text: string) => void
 }) {
-  if (confidence === undefined || confidence === 0) {
-    return (
-      <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-        Not detected
-      </span>
-    )
-  }
-  const score = Math.round(confidence * 100)
-  const color =
-    score >= 95
-      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
-      : score >= 85
-      ? 'bg-teal-100 text-teal-800 border-teal-300'
-      : score >= 70
-      ? 'bg-amber-100 text-amber-800 border-amber-300'
-      : 'bg-orange-100 text-orange-800 border-orange-300'
-
+  if (!sourceText) return <span className="text-xs text-muted-foreground">No source excerpt</span>
   return (
-    <div className="flex items-center gap-1.5 flex-wrap">
-      <span className={`inline-flex items-center text-[10px] font-medium border px-1.5 py-0.5 rounded-full ${color}`}>
-        {score}% confidence
-      </span>
-      {sourceText && (
-        <button
-          type="button"
-          onClick={() => onShowCitation(sourceText)}
-          title={`Citation: "${sourceText}"`}
-          className="inline-flex min-h-6 items-center gap-1 rounded bg-forest/5 px-1.5 text-xs text-forest hover:underline"
-        >
-          <Quote className="size-2.5" /> Source
-        </button>
-      )}
-    </div>
+    <button
+      type="button"
+      onClick={() => onShowCitation(sourceText)}
+      title={`Citation: "${sourceText}"`}
+      className="inline-flex min-h-6 items-center gap-1 rounded bg-forest/5 px-1.5 text-xs text-forest hover:underline"
+    >
+      <Quote className="size-2.5" /> Source
+    </button>
   )
 }
 
@@ -149,7 +122,7 @@ function VaultIntelligenceReview({
   const [amount, setAmount] = useState<string>(
     intelligence?.amount?.value != null ? String(intelligence.amount.value) : ''
   )
-  const [currency, setCurrency] = useState(intelligence?.currency?.value || 'USD')
+  const [currency, setCurrency] = useState(intelligence?.currency?.value || '')
   const [dueDate, setDueDate] = useState(intelligence?.dueDate?.value || '')
   const [expirationDate, setExpirationDate] = useState(intelligence?.expirationDate?.value || '')
   const [renewalDate, setRenewalDate] = useState(intelligence?.renewalDate?.value || '')
@@ -182,7 +155,7 @@ function VaultIntelligenceReview({
     setVendor(intel.vendor?.value || '')
     setDocumentDate(intel.documentDate?.value || '')
     setAmount(intel.amount?.value != null ? String(intel.amount.value) : '')
-    setCurrency(intel.currency?.value || 'USD')
+    setCurrency(intel.currency?.value || '')
     setDueDate(intel.dueDate?.value || '')
     setExpirationDate(intel.expirationDate?.value || '')
     setRenewalDate(intel.renewalDate?.value || '')
@@ -267,7 +240,9 @@ function VaultIntelligenceReview({
 
   const reviewStatus = intelligence?.reviewStatus || doc?.workflowStatus || 'PENDING'
   const approved = reviewStatus === 'APPROVED'
-  const locked = (approved && !editingApproved) || isApproving || isRejecting || isAnalyzing || capturePending
+  // Keep the server-rendered form read-only until React can retain the first edit.
+  const mounted = useMounted()
+  const locked = !mounted || (approved && !editingApproved) || isApproving || isRejecting || isAnalyzing || capturePending
   const automaticAsset = classification === 'INSURANCE' || classification === 'WARRANTY'
   const optionalAsset = !automaticAsset && Number(amount) > 500
   const dates = [
@@ -275,10 +250,8 @@ function VaultIntelligenceReview({
     { id: 'renewal', label: 'Renewal Date', value: renewalDate, set: setRenewalDate, source: intelligence?.renewalDate },
     { id: 'expiration', label: 'Expiration Date', value: expirationDate, set: setExpirationDate, source: intelligence?.expirationDate },
   ]
-  const target = dates.find(date => date.value)
-  const alertDate = target && Number.isFinite(Date.parse(target.value))
-    ? computeReminderDate(new Date(target.value), 7).toISOString().slice(0, 10)
-    : null
+  const alerts = dates.filter(date => date.value && Number.isFinite(Date.parse(date.value)))
+    .map(date => `${date.label} ${date.value} (alert ${computeReminderDate(new Date(date.value), 7).toISOString().slice(0, 10)})`)
 
   // Handle Approve & Sync to Personal Records
   const handleApprove = async () => {
@@ -287,6 +260,9 @@ function VaultIntelligenceReview({
       setIsApproving(true)
       setStatusMessage(null)
 
+      if (amount && !/^[A-Z]{3}$/.test(currency.trim())) {
+        throw new Error('Enter a three-letter currency code for this amount.')
+      }
       const payload = {
         sourceGeneration: doc?.content?.capture?.generation,
         previousReview: editingApproved ? intelligence?.reviewedAt ?? null : undefined,
@@ -295,7 +271,7 @@ function VaultIntelligenceReview({
         vendor: vendor.trim() || null,
         documentDate: documentDate.trim() || null,
         amount: amount ? parseFloat(amount) : null,
-        currency: currency.trim() || 'USD',
+        currency: currency.trim() || null,
         dueDate: dueDate.trim() || null,
         expirationDate: expirationDate.trim() || null,
         renewalDate: renewalDate.trim() || null,
@@ -321,7 +297,8 @@ function VaultIntelligenceReview({
 
       applyIntelligenceFields(data.intelligence)
       setEditingApproved(false)
-      const created = [data.createdReminder && 'a reminder', data.createdAsset && 'an asset'].filter(Boolean)
+      const count = data.createdReminders?.length ?? (data.createdReminder ? 1 : 0)
+      const created = [count > 0 && (count === 1 ? 'a reminder' : `${count} reminders`), data.createdAsset && 'an asset'].filter(Boolean)
       setDoc((prev: any) => ({ ...prev, workflowStatus: 'APPROVED' }))
       setStatusMessage({
         type: 'success',
@@ -424,8 +401,8 @@ function VaultIntelligenceReview({
             <p className="mt-1 text-sm text-muted-foreground">
               {approved ? 'Editing document details leaves linked records and reminders unchanged.' : (
                 <>
-                  {target && alertDate
-                    ? `Approval creates one reminder for ${target.label.toLowerCase()} (${target.value}), with an alert set for ${alertDate} (7 days earlier).`
+                  {alerts.length > 0
+                    ? `Approval schedules any missing reminders. ${alerts.join(' · ')}.`
                     : 'Enter a payment due date, renewal date or expiration date to create a reminder.'}
                   {automaticAsset && ' Approval also creates an asset.'}
                 </>
@@ -639,8 +616,7 @@ function VaultIntelligenceReview({
                 <label htmlFor={`${fieldId}-classification`} className="text-xs font-semibold text-warm-ink uppercase tracking-wider flex items-center gap-1.5">
                   <Tag className="size-3 text-forest" /> Document Classification
                 </label>
-                <ConfidencePill
-                  confidence={intelligence?.classification?.confidence}
+                <SourceLink
                   sourceText={intelligence?.classification?.sourceText}
                   onShowCitation={setActiveCitation}
                 />
@@ -668,8 +644,7 @@ function VaultIntelligenceReview({
                   <label htmlFor={`${fieldId}-issuer`} className="text-xs font-medium text-warm-ink flex items-center gap-1">
                     <Building className="size-3 text-forest" /> Issuer / Organization
                   </label>
-                  <ConfidencePill
-                    confidence={intelligence?.issuer?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.issuer?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -690,8 +665,7 @@ function VaultIntelligenceReview({
                   <label htmlFor={`${fieldId}-vendor`} className="text-xs font-medium text-warm-ink flex items-center gap-1">
                     <Store className="size-3 text-forest" /> Vendor / Merchant
                   </label>
-                  <ConfidencePill
-                    confidence={intelligence?.vendor?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.vendor?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -712,8 +686,7 @@ function VaultIntelligenceReview({
                   <label htmlFor={`${fieldId}-document-date`} className="text-xs font-medium text-warm-ink flex items-center gap-1">
                     <Calendar className="size-3 text-forest" /> Document Date
                   </label>
-                  <ConfidencePill
-                    confidence={intelligence?.documentDate?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.documentDate?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -734,32 +707,26 @@ function VaultIntelligenceReview({
                   <label htmlFor={`${fieldId}-amount`} className="text-xs font-medium text-warm-ink flex items-center gap-1">
                     <DollarSign className="size-3 text-forest" /> Total Amount
                   </label>
-                  <ConfidencePill
-                    confidence={intelligence?.amount?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.amount?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
                 </div>
                 <div className="flex gap-2">
-                  <select
+                  <Input
                     disabled={locked}
                     aria-label="Currency"
+                    placeholder="Code"
                     value={currency}
-                    onChange={e => setCurrency(e.target.value)}
-                    className="h-8 w-20 shrink-0 rounded-md border border-border bg-background px-2 font-mono text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <option value="USD">USD ($)</option>
-                    <option value="EUR">EUR (€)</option>
-                    <option value="GBP">GBP (£)</option>
-                    <option value="CAD">CAD ($)</option>
-                    <option value="INR">INR (₹)</option>
-                    {!['USD', 'EUR', 'GBP', 'CAD', 'INR'].includes(currency) && <option value={currency}>{currency}</option>}
-                  </select>
+                    maxLength={3}
+                    onChange={e => setCurrency(e.target.value.toUpperCase())}
+                    className="h-8 w-20 shrink-0 font-mono text-xs"
+                  />
                   <Input
                     readOnly={locked}
                     id={`${fieldId}-amount`}
                     type="number"
-                    step="0.01"
+                    min="0" step="any"
                     value={amount}
                     onChange={e => setAmount(e.target.value)}
                     placeholder="0.00"
@@ -781,8 +748,7 @@ function VaultIntelligenceReview({
                     <label htmlFor={`${fieldId}-${id}-date`} className="text-xs font-medium text-warm-ink flex items-center gap-1">
                       <Clock className="size-3 text-forest" /> {label}
                     </label>
-                    <ConfidencePill
-                      confidence={source?.confidence}
+                    <SourceLink
                       sourceText={source?.sourceText}
                       onShowCitation={setActiveCitation}
                     />
@@ -802,8 +768,7 @@ function VaultIntelligenceReview({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor={`${fieldId}-invoice-number`} className="text-xs font-medium text-warm-ink">Invoice #</label>
-                  <ConfidencePill
-                    confidence={intelligence?.invoiceNumber?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.invoiceNumber?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -822,8 +787,7 @@ function VaultIntelligenceReview({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor={`${fieldId}-policy-number`} className="text-xs font-medium text-warm-ink">Policy # / ID</label>
-                  <ConfidencePill
-                    confidence={intelligence?.policyNumber?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.policyNumber?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -842,8 +806,7 @@ function VaultIntelligenceReview({
               <div className="space-y-1.5 md:col-span-2">
                 <div className="flex items-center justify-between">
                   <label htmlFor={`${fieldId}-warranty-duration`} className="text-xs font-medium text-warm-ink">Warranty Duration / Guarantee</label>
-                  <ConfidencePill
-                    confidence={intelligence?.warrantyDuration?.confidence}
+                  <SourceLink
                     sourceText={intelligence?.warrantyDuration?.sourceText}
                     onShowCitation={setActiveCitation}
                   />
@@ -1024,7 +987,7 @@ function VaultIntelligenceReview({
                           <Clock className="size-3.5 text-emerald-600" />
                           <div>
                             <div className="font-medium text-emerald-950">{intelligence.linkedReminderTitle || 'Reminder'}</div>
-                            <div className="text-[11px] text-emerald-800/80">Due {target?.value}</div>
+                            <div className="text-[11px] text-emerald-800/80">Open linked reminder</div>
                           </div>
                         </Link>
                       )}
@@ -1059,19 +1022,19 @@ function VaultIntelligenceReview({
           name: doc?.name || 'Approved Document',
           intelligence: {
             ...(intelligence || {}),
-            classification: { value: classification, confidence: intelligence?.classification?.confidence ?? 1 },
-            issuer: { value: issuer || null, confidence: intelligence?.issuer?.confidence ?? 1 },
-            vendor: { value: vendor || null, confidence: intelligence?.vendor?.confidence ?? 1 },
-            documentDate: { value: documentDate || null, confidence: intelligence?.documentDate?.confidence ?? 1 },
-            amount: { value: amount ? parseFloat(amount) : null, confidence: intelligence?.amount?.confidence ?? 1 },
-            currency: { value: currency || 'USD', confidence: intelligence?.currency?.confidence ?? 1 },
-            dueDate: { value: dueDate || null, confidence: intelligence?.dueDate?.confidence ?? 1 },
-            expirationDate: { value: expirationDate || null, confidence: intelligence?.expirationDate?.confidence ?? 1 },
-            renewalDate: { value: renewalDate || null, confidence: intelligence?.renewalDate?.confidence ?? 1 },
-            warrantyDuration: { value: warrantyDuration || null, confidence: intelligence?.warrantyDuration?.confidence ?? 1 },
-            invoiceNumber: { value: invoiceNumber || null, confidence: intelligence?.invoiceNumber?.confidence ?? 1 },
-            policyNumber: { value: policyNumber || null, confidence: intelligence?.policyNumber?.confidence ?? 1 },
-            relevantTerms: { value: relevantTerms, confidence: intelligence?.relevantTerms?.confidence ?? 1 },
+            classification: { value: classification, confidence: intelligence?.classification?.confidence ?? 0 },
+            issuer: { value: issuer || null, confidence: intelligence?.issuer?.confidence ?? 0 },
+            vendor: { value: vendor || null, confidence: intelligence?.vendor?.confidence ?? 0 },
+            documentDate: { value: documentDate || null, confidence: intelligence?.documentDate?.confidence ?? 0 },
+            amount: { value: amount ? parseFloat(amount) : null, confidence: intelligence?.amount?.confidence ?? 0 },
+            currency: { value: currency || null, confidence: intelligence?.currency?.confidence ?? 0 },
+            dueDate: { value: dueDate || null, confidence: intelligence?.dueDate?.confidence ?? 0 },
+            expirationDate: { value: expirationDate || null, confidence: intelligence?.expirationDate?.confidence ?? 0 },
+            renewalDate: { value: renewalDate || null, confidence: intelligence?.renewalDate?.confidence ?? 0 },
+            warrantyDuration: { value: warrantyDuration || null, confidence: intelligence?.warrantyDuration?.confidence ?? 0 },
+            invoiceNumber: { value: invoiceNumber || null, confidence: intelligence?.invoiceNumber?.confidence ?? 0 },
+            policyNumber: { value: policyNumber || null, confidence: intelligence?.policyNumber?.confidence ?? 0 },
+            relevantTerms: { value: relevantTerms, confidence: intelligence?.relevantTerms?.confidence ?? 0 },
             summary,
           },
         }}

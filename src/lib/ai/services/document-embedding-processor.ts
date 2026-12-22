@@ -1,5 +1,5 @@
 import type { DocumentEmbeddings } from '@/types/documents'
-import { jsonObject, processingSnapshot, updateProcessingDocument } from '@/lib/documents/processing-state'
+import { ProcessingConflictError, jsonObject, processingSnapshot, updateProcessingDocument } from '@/lib/documents/processing-state'
 import { loadCurrentEvidence } from '@/lib/documents/vault-evidence-source'
 import { prisma } from '@/lib/prisma'
 import type { EmbeddingDocument } from './embedding-document'
@@ -26,7 +26,7 @@ export class DocumentEmbeddingProcessor {
     const started = Date.now()
     const empty = { chunksCreated: 0, tokensProcessed: 0, costEstimate: 0 }
     try {
-      const { defaultEmbeddingService, embeddingChunkingVersion, IncompleteEmbeddingError } = await import('./embedding-service')
+      const { defaultEmbeddingService, embeddingChunkingVersion, discardUnpublishedVectors } = await import('./embedding-service')
       const [source] = await loadCurrentEvidence(document.organizationId, [document])
       if (!source) throw new Error('A readable recorded source is required before indexing')
       const generation = jsonObject(jsonObject(document.content).capture).generation
@@ -42,7 +42,7 @@ export class DocumentEmbeddingProcessor {
         await updateProcessingDocument(document.id, document.organizationId, current => {
           if (current.extractedText !== source.text ||
               jsonObject(jsonObject(current.content).capture).generation !== generation) {
-            throw new Error('Document content changed during embedding generation')
+            throw new ProcessingConflictError('Document content changed during embedding generation')
           }
           return { embeddings: JSON.parse(JSON.stringify(index)) }
         }, processingSnapshot(document.processing).runId ?? undefined)
@@ -52,18 +52,21 @@ export class DocumentEmbeddingProcessor {
       const chunker = new DocumentChunker({ chunkSize: options.chunkSize, overlap: options.overlap })
       const { chunks, totalTokens } = await chunker.chunkDocument(source.text, document.id, source.pages)
       await options.progressCallback?.('Document chunked, generating embeddings...', 30, 0, chunks.length)
-      let index: DocumentEmbeddings
+      const index = await defaultEmbeddingService.generateAndStoreEmbeddings(chunks, document, options.progressCallback,
+        { signal: options.signal, sourceRevision: source.revision })
+      let saving = false
       try {
-        index = await defaultEmbeddingService.generateAndStoreEmbeddings(chunks, document, options.progressCallback,
-          { signal: options.signal, sourceRevision: source.revision })
+        await options.progressCallback?.('Storing embeddings in database...', 95)
+        options.signal?.throwIfAborted()
+        saving = true
+        await save(index)
       } catch (error) {
-        if (error instanceof IncompleteEmbeddingError) await save(error.generation)
+        // A connection loss during commit is ambiguous. Keep those vectors.
+        if (!saving || error instanceof ProcessingConflictError) {
+          await discardUnpublishedVectors(index.organizationNamespace, index.chunks.map(chunk => chunk.vectorId))
+        }
         throw error
       }
-
-      await options.progressCallback?.('Storing embeddings in database...', 95)
-      options.signal?.throwIfAborted()
-      await save(index)
       await options.progressCallback?.('Vectorization completed successfully', 100)
       return {
         success: true, embeddings: index, processingTimeMs: Date.now() - started,

@@ -20,9 +20,9 @@ export const EMPTY_RECORDS_SUMMARY: RecordsSummaryData = {
     upcomingImportantDates: 0,
   },
   metrics: {
-    monthlySubscriptionSpend: 0,
-    unpaidBillsTotal: 0,
-    totalAssetValue: 0,
+    monthlySubscriptionSpend: [],
+    unpaidBillsTotal: [],
+    totalAssetValue: [],
   },
   vaultDocuments: [],
   approvedDocuments: [],

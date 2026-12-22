@@ -37,8 +37,8 @@ export async function POST(req: Request) {
       'svix-timestamp': svix_timestamp,
       'svix-signature': svix_signature,
     }) as WebhookEvent
-  } catch (err) {
-    console.error('Error verifying webhook:', err)
+  } catch {
+    console.warn('Clerk webhook verification failed')
     return new Response('Error occured', {
       status: 400,
     })
@@ -81,8 +81,8 @@ export async function POST(req: Request) {
     }
 
     return NextResponse.json({ message: 'Webhook processed successfully' })
-  } catch (error) {
-    console.error('Error processing webhook:', error)
+  } catch {
+    console.error('Clerk webhook processing failed')
     return new Response('Error processing webhook', {
       status: 500,
     })
@@ -95,8 +95,7 @@ async function handleUserCreated(data: any) {
 }
 
 async function handleUserUpdated(data: any) {
-  console.log('User updated:', data.id)
-  
+
   await db.user.update({
     where: { clerkId: data.id },
     data: {
@@ -110,8 +109,7 @@ async function handleUserUpdated(data: any) {
 }
 
 async function handleUserDeleted(data: any) {
-  console.log('User deleted:', data.id)
-  
+
   // Soft delete the user
   await db.user.update({
     where: { clerkId: data.id },
@@ -122,8 +120,7 @@ async function handleUserDeleted(data: any) {
 }
 
 async function handleOrganizationCreated(data: any) {
-  console.log('Organization created:', data.id)
-  
+
   await db.organization.upsert({
     where: { id: data.id },
     create: {
@@ -139,8 +136,7 @@ async function handleOrganizationCreated(data: any) {
 }
 
 async function handleOrganizationUpdated(data: any) {
-  console.log('Organization updated:', data.id)
-  
+
   await db.organization.update({
     where: { id: data.id },
     data: {
@@ -151,8 +147,7 @@ async function handleOrganizationUpdated(data: any) {
 }
 
 async function handleOrganizationDeleted(data: any) {
-  console.log('Organization deleted:', data.id)
-  
+
   // Soft delete the organization
   await db.organization.update({
     where: { id: data.id },
@@ -163,8 +158,7 @@ async function handleOrganizationDeleted(data: any) {
 }
 
 async function handleMembershipCreated(data: any) {
-  console.log('Membership created:', data.id)
-  
+
   // Update user's organization
   await db.user.update({
     where: { clerkId: data.public_user_data.user_id },
@@ -176,8 +170,7 @@ async function handleMembershipCreated(data: any) {
 }
 
 async function handleMembershipUpdated(data: any) {
-  console.log('Membership updated:', data.id)
-  
+
   // Update user's role
   await db.user.update({
     where: { clerkId: data.public_user_data.user_id },
@@ -188,8 +181,7 @@ async function handleMembershipUpdated(data: any) {
 }
 
 async function handleMembershipDeleted(data: any) {
-  console.log('Membership deleted:', data.id)
-  
+
   // Remove user from organization (or soft delete if needed)
   // For now, we'll keep the user but mark them as inactive
   await db.user.update({

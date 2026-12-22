@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { requireRecordUser } from '@/lib/records/api-auth';
-import { normalizeMonthlyCost } from '@/lib/records/schemas';
+import { currencyTotals, formatRecordCurrency, recurringSpend } from '@/lib/records/spending';
 
 export async function GET() {
   try {
@@ -23,9 +23,9 @@ export async function GET() {
           upcomingImportantDates: 0,
         },
         metrics: {
-          monthlySubscriptionSpend: 0,
-          unpaidBillsTotal: 0,
-          totalAssetValue: 0,
+          monthlySubscriptionSpend: [],
+          unpaidBillsTotal: [],
+          totalAssetValue: [],
         },
         vaultDocuments: [],
         approvedDocuments: [],
@@ -54,12 +54,12 @@ export async function GET() {
     ] = await Promise.all([
       prisma.personalSubscription.findMany({
         where: { organizationId: orgId },
-        select: { id: true, name: true, provider: true, price: true, currency: true, billingFrequency: true, status: true, nextPaymentDate: true },
+        select: { id: true, name: true, provider: true, price: true, currency: true, billingFrequency: true, status: true, startDate: true },
         orderBy: { name: 'asc' },
       }),
       prisma.personalBill.findMany({
         where: { organizationId: orgId },
-        select: { id: true, provider: true, amount: true, currency: true, paymentStatus: true, dueDate: true },
+        select: { id: true, provider: true, amount: true, currency: true, paymentStatus: true, paidAt: true, dueDate: true },
         orderBy: { dueDate: 'asc' },
       }),
       prisma.personalWarranty.findMany({
@@ -90,21 +90,19 @@ export async function GET() {
       }),
     ]);
 
-    const activeSubs = subscriptions.filter((s) => s.status === 'ACTIVE' || s.status === 'TRIAL');
-    const monthlySubscriptionSpend = Number(
-      activeSubs.reduce((sum, s) => sum + normalizeMonthlyCost(s.price, s.billingFrequency), 0).toFixed(2)
-    );
+    const { active: activeSubs, monthly: monthlySubscriptionSpend } = recurringSpend(subscriptions, now);
 
-    const unpaidBills = bills.filter((b) => b.paymentStatus !== 'PAID' && b.paymentStatus !== 'CANCELLED');
-    const unpaidBillsTotal = Number(unpaidBills.reduce((sum, b) => sum + b.amount, 0).toFixed(2));
+    const unpaidBills = bills.filter((b) => !b.paidAt && b.paymentStatus !== 'PAID' && b.paymentStatus !== 'CANCELLED');
+    const unpaidBillsTotal = currencyTotals(unpaidBills);
 
     const expiringWarranties = warranties.filter(
       (w) => w.expirationDate && w.expirationDate >= now && w.expirationDate <= in60Days
     );
 
-    const totalAssetValue = Number(
-      assets.reduce((sum, a) => sum + (a.estimatedValue ?? a.purchasePrice ?? 0), 0).toFixed(2)
-    );
+    const totalAssetValue = currencyTotals(assets.flatMap(asset => {
+      const amount = asset.estimatedValue ?? asset.purchasePrice;
+      return amount == null ? [] : [{ amount, currency: asset.currency }];
+    }));
 
     return NextResponse.json({
       success: true,
@@ -136,7 +134,7 @@ export async function GET() {
       })),
       linkOptions: {
         subscriptions: subscriptions.map((s) => ({ id: s.id, label: `${s.name} (${s.provider})` })),
-        bills: bills.map((b) => ({ id: b.id, label: `${b.provider} (${b.currency} ${b.amount.toFixed(2)})` })),
+        bills: bills.map((b) => ({ id: b.id, label: `${b.provider} (${formatRecordCurrency(b.amount, b.currency)})` })),
         warranties: warranties.map((w) => ({
           id: w.id,
           label: `${w.product}${w.manufacturer ? ` — ${w.manufacturer}` : ''}`,

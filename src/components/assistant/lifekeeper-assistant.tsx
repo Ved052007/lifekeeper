@@ -4,6 +4,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from '@/components/ui/s
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import type { Route } from 'next';
+import { useMounted } from '@/hooks/use-mounted';
 import { useAuth } from '@clerk/nextjs';
 import { useQueryClient } from '@tanstack/react-query';
 import { DASHBOARD_OVERVIEW_QUERY_KEY } from '@/lib/queries/dashboard-overview';
@@ -31,8 +32,6 @@ import {
 } from 'lucide-react';
 import type {
   AssistantMessage,
-  RecordCitation,
-  DocumentCitation,
   PendingConfirmation,
 } from '@/lib/ai/assistant/types';
 
@@ -81,47 +80,14 @@ const SUGGESTED_PROMPTS = [
   },
 ];
 
-function renderInlineMarkdown(text: string): React.ReactNode[] {
-  const tokenRegex = /(\*\*[^*]+\*\*|\[[^\]]+\]\(\/[^)\s]+\))/g;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
+function internalLink(url: unknown) {
+  return typeof url === 'string' && /^\/(?:documents|records|reminders|subscriptions)(?:[/?#]|$)/.test(url) && !url.includes('\\')
+    ? url : '/documents';
+}
 
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**')) {
-      parts.push(
-        <strong key={`b_${keyIdx++}`} className="font-semibold">
-          {token.slice(2, -2)}
-        </strong>
-      );
-    } else if (token.startsWith('[')) {
-      const linkMatch = token.match(/^\[([^\]]+)\]\((\/[^)\s]+)\)$/);
-      if (linkMatch) {
-        parts.push(
-          <Link
-            key={`l_${keyIdx++}`}
-            href={linkMatch[2] as Route}
-            className="underline decoration-forest/40 hover:text-forest font-medium"
-          >
-            {linkMatch[1]}
-          </Link>
-        );
-      } else {
-        parts.push(token);
-      }
-    }
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) {
-    parts.push(text.slice(lastIndex));
-  }
-  return parts;
+function renderInlineMarkdown(text: string): React.ReactNode {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((token, index) =>
+    index % 2 ? <strong key={index}>{token.slice(2, -2)}</strong> : token);
 }
 
 function renderMessageContent(text: string): React.ReactNode {
@@ -142,6 +108,11 @@ function renderMessageContent(text: string): React.ReactNode {
   };
 
   for (const line of lines) {
+    if (line.startsWith('> ')) {
+      flushList();
+      blocks.push(<blockquote key={keyCounter++} className="border-l-2 border-forest/40 pl-3 whitespace-pre-wrap">{line.slice(2)}</blockquote>);
+      continue;
+    }
     const bulletMatch = line.match(/^\s*[-*]\s+(.*)$/);
     const headingMatch = line.match(/^\s{0,3}#{1,4}\s+(.*)$/);
     if (bulletMatch) {
@@ -174,16 +145,18 @@ function renderMessageContent(text: string): React.ReactNode {
 }
 
 export function LifekeeperAssistant({
-  initialDocumentId: _initialDocumentId,
+  initialDocumentId,
   initialPrompt,
   organizationId: _organizationId,
 }: LifekeeperAssistantProps) {
   const { isLoaded, userId } = useAuth();
+  // A native submit before hydration would navigate to an unscoped chat.
+  const mounted = useMounted();
   const queryClient = useQueryClient();
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [currentConversationId, setCurrentConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
-  const [inputValue, setInputValue] = useState('');
+  const [inputValue, setInputValue] = useState(initialPrompt ?? '');
   const [isLoading, setIsLoading] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -191,8 +164,13 @@ export function LifekeeperAssistant({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const initialPromptSentRef = useRef(false);
-  const lastPromptRef = useRef<string>('');
+  const [documentId, setDocumentId] = useState(initialDocumentId);
+  const [saveWarning, setSaveWarning] = useState(false);
+  // Writes may finish after navigation. Only the original view owns their results.
+  const view = useRef(0);
+  const turn = useRef<AbortController | null>(null);
+  useEffect(() => () => turn.current?.abort(), []);
+  const [retryPrompt, setRetryPrompt] = useState('');
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -213,8 +191,8 @@ export function LifekeeperAssistant({
           setConversations(data.conversations);
         }
       }
-    } catch (e) {
-      console.warn('Failed to load conversations:', e);
+    } catch {
+      console.warn('Conversation history unavailable');
     }
   }, [userId]);
 
@@ -230,8 +208,8 @@ export function LifekeeperAssistant({
             setConversations(data.conversations);
           }
         }
-      } catch (e) {
-        console.warn('Failed to load conversations:', e);
+      } catch {
+        console.warn('Conversation history unavailable');
       }
     };
     run();
@@ -246,7 +224,11 @@ export function LifekeeperAssistant({
       const text = (textToSend || inputValue).trim();
       if (!text || isLoading) return;
 
-      lastPromptRef.current = text;
+      const controller = new AbortController();
+      turn.current?.abort();
+      turn.current = controller;
+      setRetryPrompt(text);
+      setSaveWarning(false);
       setError(null);
       setInputValue('');
 
@@ -257,7 +239,8 @@ export function LifekeeperAssistant({
         createdAt: new Date().toISOString(),
       };
 
-      const newMessages = [...messages, userMessage];
+      const newMessages = textToSend && messages.at(-1)?.role === 'user' && messages.at(-1)?.content === text
+        ? messages : [...messages, userMessage];
       setMessages(newMessages);
       setIsLoading(true);
 
@@ -266,9 +249,11 @@ export function LifekeeperAssistant({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            messages: newMessages.map(m => ({ role: m.role, content: m.content })),
+            messages: newMessages.slice(-10).map(m => ({ role: m.role, content: m.content.slice(0, 10000) })),
+            documentId: documentId || undefined,
             conversationId: currentConversationId || undefined,
           }),
+          signal: controller.signal,
         });
 
         if (!response.ok) {
@@ -277,81 +262,79 @@ export function LifekeeperAssistant({
         }
 
         const data = await response.json();
-        if (data.success && data.message) {
-          setMessages(prev => [...prev, data.message]);
-
-          if (data.conversationId && !currentConversationId) {
-            setCurrentConversationId(data.conversationId);
-            refreshConversations();
-          } else if (!currentConversationId) {
-            try {
-              const saveRes = await fetch('/api/v1/conversations', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                  title: text.slice(0, 45) + (text.length > 45 ? '...' : ''),
-                  messages: [...newMessages, data.message],
-                }),
-              });
-              if (saveRes.ok) {
-                const saveData = await saveRes.json();
-                if (saveData.conversation?.id) {
-                  setCurrentConversationId(saveData.conversation.id);
-                  refreshConversations();
-                }
-              }
-            } catch (saveErr) {
-              console.warn('Auto-save conversation notice:', saveErr);
-            }
-          }
+        if (controller.signal.aborted) return;
+        if (!data.success || !data.message) throw new Error('The assistant returned an incomplete reply.');
+        setMessages(prev => [...prev, data.message]);
+        setSaveWarning(!data.saved);
+        setRetryPrompt('');
+        if (data.conversationId && !currentConversationId) {
+          setCurrentConversationId(data.conversationId);
+          refreshConversations();
         }
       } catch (err: unknown) {
-        console.error('Failed to send message:', err);
-        const errMsg = err instanceof Error ? err.message : 'Failed to get answer from Life Assistant. Please retry.';
-        setError(errMsg);
+        if (controller.signal.aborted) return;
+        setError(err instanceof Error ? err.message : 'Failed to get an answer. Please retry.');
       } finally {
-        setIsLoading(false);
+        if (turn.current === controller) {
+          turn.current = null;
+          setIsLoading(false);
+        }
       }
     },
-    [inputValue, isLoading, messages, currentConversationId, refreshConversations]
+    [inputValue, isLoading, messages, currentConversationId, refreshConversations, documentId]
   );
-
-  // Handle initial prompt from query params
-  useEffect(() => {
-    if (initialPrompt && !initialPromptSentRef.current) {
-      initialPromptSentRef.current = true;
-      handleSendMessage(initialPrompt);
-    }
-  }, [initialPrompt, handleSendMessage]);
 
   // Load a specific conversation
   const loadConversation = async (id: string) => {
+    view.current++;
+    setExecutingConfirmationId(null);
+    turn.current?.abort();
+    const controller = new AbortController();
+    turn.current = controller;
     setIsLoading(true);
+    setSaveWarning(false);
+    setRetryPrompt('');
     setError(null);
     try {
-      const res = await fetch(`/api/v1/conversations/${id}`);
+      const res = await fetch(`/api/v1/conversations/${id}`, { signal: controller.signal });
+      if (!res.ok) throw new Error('Conversation unavailable');
       if (res.ok) {
         const data = await res.json();
-        if (data.conversation && Array.isArray(data.conversation.messages)) {
+        if (controller.signal.aborted) return;
+        if (Array.isArray(data.conversation?.messages) && data.conversation.messages.every((m: AssistantMessage) => typeof m?.content === 'string')) {
           setMessages(
             data.conversation.messages.map((m: AssistantMessage, idx: number) => ({
               ...m,
               id: m.id || `hist_${id}_${idx}`,
             }))
           );
+          setDocumentId(data.conversation.messages.findLast((m: AssistantMessage) => m.role === 'assistant' && m.documentId)?.documentId ?? null);
+          setInputValue('');
           setCurrentConversationId(id);
-        }
+        } else throw new Error('Invalid conversation');
       }
-    } catch (e) {
-      console.error('Failed to load conversation:', e);
+    } catch {
+      if (controller.signal.aborted) return;
       setError('Failed to load conversation');
     } finally {
-      setIsLoading(false);
+      if (turn.current === controller) {
+        turn.current = null;
+        setIsLoading(false);
+      }
     }
   };
 
   // Start new conversation
   const startNewConversation = () => {
+    view.current++;
+    setExecutingConfirmationId(null);
+    turn.current?.abort();
+    turn.current = null;
+    setSaveWarning(false);
+    setIsLoading(false);
+    setDocumentId(null);
+    setInputValue('');
+    setRetryPrompt('');
     setCurrentConversationId(null);
     setMessages([]);
     setError(null);
@@ -360,12 +343,13 @@ export function LifekeeperAssistant({
 
   // Delete conversation
   const deleteConversation = async (id: string, e: React.MouseEvent) => {
+    const origin = view.current;
     e.stopPropagation();
     try {
       const res = await fetch(`/api/v1/conversations/${id}`, { method: 'DELETE' });
       if (res.ok) {
         setConversations(prev => prev.filter(c => c.id !== id));
-        if (currentConversationId === id) {
+        if (origin === view.current && currentConversationId === id) {
           startNewConversation();
         }
       }
@@ -376,6 +360,7 @@ export function LifekeeperAssistant({
 
   // Confirm Tool Execution
   const handleConfirmTool = async (confirmation: PendingConfirmation, messageId: string) => {
+    const origin = view.current;
     setExecutingConfirmationId(confirmation.id);
     setError(null);
     try {
@@ -392,26 +377,27 @@ export function LifekeeperAssistant({
       });
 
       const data = await res.json().catch(() => null);
-      if (!res.ok || !data) throw new Error(data?.error ?? 'Unable to confirm this action.');
-      if (data.success && data.message) {
+      if (!res.ok || !data?.success || !data.message) throw new Error(data?.error ?? 'Unable to confirm this action.');
+      void queryClient.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: RECORDS_SUMMARY_QUERY_KEY });
+      if (origin === view.current) {
         setMessages(prev => {
           const updated = prev.map(m => m.id === messageId && m.pendingConfirmation
             ? { ...m, pendingConfirmation: { ...m.pendingConfirmation, status: 'confirmed' as const } } : m);
           return updated.some(m => m.id === data.message.id) ? updated : updated.concat(data.message);
         });
-        void queryClient.invalidateQueries({ queryKey: DASHBOARD_OVERVIEW_QUERY_KEY });
-        void queryClient.invalidateQueries({ queryKey: RECORDS_SUMMARY_QUERY_KEY });
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Action execution failed';
-      setError(msg);
+      if (origin === view.current) setError(msg);
     } finally {
-      setExecutingConfirmationId(null);
+      if (origin === view.current) setExecutingConfirmationId(null);
     }
   };
 
   // Cancel Tool Execution
   const handleCancelTool = async (confirmationId: string, messageId: string) => {
+    const origin = view.current;
     setExecutingConfirmationId(confirmationId);
     setError(null);
     try {
@@ -419,13 +405,15 @@ export function LifekeeperAssistant({
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'cancel_tool', confirmationId }),
       });
-      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? 'Unable to cancel this action.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.success) throw new Error(data?.error ?? 'Unable to cancel this action.');
+      if (origin !== view.current) return;
       setMessages(prev => prev.map(m => m.id === messageId && m.pendingConfirmation
         ? { ...m, pendingConfirmation: { ...m.pendingConfirmation, status: 'cancelled' as const } } : m));
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to cancel this action.');
+      if (origin === view.current) setError(err instanceof Error ? err.message : 'Unable to cancel this action.');
     } finally {
-      setExecutingConfirmationId(null);
+      if (origin === view.current) setExecutingConfirmationId(null);
     }
   };
 
@@ -518,7 +506,7 @@ export function LifekeeperAssistant({
               <Sparkles className="w-4 h-4" />
             </div>
             <h1 className="font-serif text-sm md:text-base font-normal text-foreground truncate">
-              AI Assistant
+              {documentId ? 'Assistant · Selected document' : 'AI Assistant'}
             </h1>
           </div>
 
@@ -544,7 +532,7 @@ export function LifekeeperAssistant({
 
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto px-4 py-5 md:px-6 md:py-6 space-y-6">
-          {messages.length === 0 ? (
+          {messages.length === 0 && !isLoading && !error ? (
             /* Empty State: Welcome Hero & Suggested Questions */
             <div className="max-w-2xl mx-auto py-4 md:py-6 space-y-6">
               <div className="text-center space-y-3">
@@ -555,8 +543,8 @@ export function LifekeeperAssistant({
                   How can Lifekeeper assist you today?
                 </h2>
                 <p className="text-sm text-muted-foreground max-w-md mx-auto">
-                  Ask questions across your entire vault—including policies, warranties, utility bills,
-                  subscriptions, receipts, and timeline reminders.
+                  {documentId ? 'This chat searches the selected document. Start a new chat to search the whole vault.'
+                    : 'Search vault passages, review deadlines or check recurring spending.'}
                 </p>
               </div>
 
@@ -614,7 +602,7 @@ export function LifekeeperAssistant({
 
                   {/* Message Bubble */}
                   <div
-                    className={`rounded-2xl p-4 max-w-2xl text-sm leading-relaxed shadow-sm ${
+                    className={`rounded-2xl p-4 w-fit max-w-full [overflow-wrap:anywhere] sm:max-w-[min(42rem,100%)] text-sm leading-relaxed shadow-sm ${
                       msg.role === 'user'
                         ? 'bg-forest text-white rounded-br-sm'
                         : 'bg-card border border-border text-foreground rounded-bl-sm space-y-3'
@@ -637,7 +625,8 @@ export function LifekeeperAssistant({
                             key={act.id ? `${act.id}-${actIdx}` : `act-${actIdx}`}
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] bg-muted/80 text-muted-foreground border border-border/50"
                           >
-                            <CheckCircle2 className="w-3 h-3 text-forest" />
+                            {act.status === 'failed' ? <AlertTriangle className="size-3 text-amber-600" />
+                              : act.status === 'completed' ? <CheckCircle2 className="size-3 text-forest" /> : <History className="size-3" />}
                             <span>{act.label}</span>
                           </div>
                         ))}
@@ -654,7 +643,7 @@ export function LifekeeperAssistant({
                           {msg.linkedRecords.map((rec, rIdx) => (
                             <Link
                               key={rIdx}
-                              href={rec.url as Route}
+                              href={internalLink(rec.url) as Route}
                               className="flex items-center justify-between p-2 rounded-lg bg-muted/40 hover:bg-sage/20 border border-border hover:border-forest/30 transition-colors group"
                             >
                               <div className="min-w-0 pr-2">
@@ -681,15 +670,19 @@ export function LifekeeperAssistant({
                         <div className="flex flex-wrap gap-1.5">
                           {msg.citations.map((cite, cIdx) => {
                             const isDoc = cite.type === 'document';
+                            const href = isDoc && cite.spanId && cite.start !== undefined && cite.end !== undefined
+                              ? '/documents/' + encodeURIComponent(cite.documentId) + '?' + new URLSearchParams({
+                                span: cite.spanId, start: String(cite.start), end: String(cite.end),
+                              }) + '#source-passage' : internalLink(cite.url);
                             return (
                               <Link
                                 key={cIdx}
-                                href={cite.url as Route}
+                                href={href as Route}
                                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs bg-sage/30 hover:bg-sage/50 text-forest border border-forest/20 transition-colors"
                               >
                                 {isDoc ? <FileText className="w-3 h-3" /> : <Layers className="w-3 h-3" />}
                                 <span className="font-medium truncate max-w-[200px]">
-                                  {isDoc ? (cite as DocumentCitation).documentName : (cite as RecordCitation).title}
+                                  {isDoc ? cite.documentName + (cite.pageNumber ? ' · p. ' + cite.pageNumber : '') : cite.title}
                                 </span>
                                 <ExternalLink className="w-2.5 h-2.5 opacity-60" />
                               </Link>
@@ -748,7 +741,8 @@ export function LifekeeperAssistant({
                             </ul>
                           )}
 
-                        {msg.pendingConfirmation.status === 'pending' && !msg.pendingConfirmation.expiresAt && (
+                        {((msg.pendingConfirmation.status === 'pending' && !msg.pendingConfirmation.expiresAt) ||
+                          ['expired', 'unavailable'].includes(msg.pendingConfirmation.status)) && (
                           <p className="text-xs text-muted-foreground">Ask the assistant to review this action again.</p>
                         )}
                         {msg.pendingConfirmation.status === 'pending' && msg.pendingConfirmation.expiresAt && (
@@ -756,7 +750,7 @@ export function LifekeeperAssistant({
                             <button
                               type="button"
                               onClick={() => handleConfirmTool(msg.pendingConfirmation!, msg.id)}
-                              disabled={executingConfirmationId === msg.pendingConfirmation.id}
+                              disabled={isLoading || executingConfirmationId !== null}
                               className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-forest text-forest-foreground hover:bg-forest/90 text-xs font-medium transition-colors shadow-sm disabled:opacity-50"
                             >
                               <Check className="w-3.5 h-3.5" />
@@ -767,7 +761,7 @@ export function LifekeeperAssistant({
                             <button
                               type="button"
                               onClick={() => handleCancelTool(msg.pendingConfirmation!.id, msg.id)}
-                              disabled={executingConfirmationId === msg.pendingConfirmation.id}
+                              disabled={isLoading || executingConfirmationId !== null}
                               className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-card border border-border hover:bg-muted text-muted-foreground hover:text-foreground text-xs font-medium transition-colors"
                             >
                               <X className="w-3.5 h-3.5" />
@@ -790,15 +784,19 @@ export function LifekeeperAssistant({
                   <div className="bg-card border border-border rounded-lg rounded-bl-sm p-4 text-xs text-muted-foreground space-y-2">
                     <div className="flex items-center gap-2">
                       <RefreshCw className="w-3.5 h-3.5 animate-spin text-forest" />
-                      <span>Reviewing vault documents and records...</span>
+                      <span role="status">Checking your sources…</span>
+                      <button type="button" className="underline" onClick={() => turn.current?.abort()}>Stop</button>
                     </div>
                   </div>
                 </div>
               )}
 
+              {saveWarning && <p role="status" className="text-sm text-amber-700 dark:text-amber-300">
+                This reply was not saved. Copy what you need before leaving this chat.
+              </p>}
               {/* Error State */}
               {error && (
-                <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div role="alert" className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-600 dark:text-red-400 text-xs flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>
@@ -817,7 +815,8 @@ export function LifekeeperAssistant({
                       </a>
                     )}
                     <button
-                      onClick={() => handleSendMessage(lastPromptRef.current)}
+                      hidden={!retryPrompt}
+                      onClick={() => handleSendMessage(retryPrompt)}
                       className="px-2.5 py-1 rounded-md bg-card border border-red-500/30 text-xs font-medium hover:bg-red-500/10"
                     >
                       Retry
@@ -867,7 +866,7 @@ export function LifekeeperAssistant({
               }}
               className="flex items-center gap-2 bg-background border border-border focus-within:border-forest/60 focus-within:ring-2 focus-within:ring-forest/15 rounded-lg px-3.5 py-2 transition-colors"
             >
-              <textarea aria-label="Message for the assistant"
+              <textarea maxLength={10000} aria-label="Message for the assistant"
                 ref={inputRef}
                 value={inputValue}
                 onChange={e => setInputValue(e.target.value)}
@@ -883,7 +882,7 @@ export function LifekeeperAssistant({
               />
               <button
                 type="submit"
-                disabled={!inputValue.trim() || isLoading}
+                disabled={!mounted || !isLoaded || !inputValue.trim() || isLoading}
                 className="p-2 rounded-lg bg-forest text-forest-foreground hover:bg-forest/90 transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0 shadow-sm"
                 title="Send query"
                 aria-label="Send query"

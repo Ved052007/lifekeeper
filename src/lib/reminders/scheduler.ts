@@ -1,3 +1,4 @@
+import { alertReached, calendarDay, deadlineLabel, deadlinePassed } from './calendar';
 import { randomUUID } from 'node:crypto';
 import type { LifeReminder, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
@@ -46,27 +47,31 @@ export async function processDueReminders(
   };
 
   const batchSize = 200;
+  // In eastern zones tomorrow's UTC label can already be due locally.
+  const nextLabel = new Date(calendarDay(now).getTime() + 86_400_000);
   let afterId: string | undefined;
   const preferences = new Map<string, Awaited<ReturnType<typeof getUserNotificationPreferences>>>();
   try {
     // Keyset pagination remains stable when a reminder changes status during the scan.
     for (;;) {
-      const reminders: (LifeReminder & { user: { email: string } })[] = await prisma.lifeReminder.findMany({
+      const reminders: (LifeReminder & { user: { email: string; emailOptIn: boolean; organizationId: string; timezone: string | null } })[] = await prisma.lifeReminder.findMany({
         where: {
           organizationId: options.organizationId,
           organization: { deletedAt: null },
           user: { deletedAt: null },
           status: { in: ['UPCOMING', 'DUE_SOON', 'OVERDUE'] },
-          OR: [{ reminderDate: { lte: now } }, { dueDate: { lte: now } }, { reminderDate: null }],
+          OR: [{ reminderDate: { lte: now } }, { reminderDate: nextLabel }, { dueDate: { lte: now } }, { reminderDate: null }],
           ...(afterId ? { id: { gt: afterId } } : {}),
         },
-        include: { user: { select: { email: true } } },
+        include: { user: { select: { email: true, emailOptIn: true, organizationId: true, timezone: true } } },
         orderBy: { id: 'asc' },
         take: batchSize,
       });
       result.totalEvaluated += reminders.length;
       for (const rem of reminders) {
         try {
+          // A user may have moved to a different workspace since creation.
+          if (rem.user.organizationId !== rem.organizationId) continue;
           const metadata = jsonObject(rem.extractedMetadata);
           const snooze = typeof metadata.snoozedUntil === 'string' ? metadata.snoozedUntil : null;
           if (snooze && new Date(snooze) > now) {
@@ -76,12 +81,15 @@ export async function processDueReminders(
 
           // Older approvals persisted a lead time but no concrete alert date.
           const alertDate = rem.reminderDate ?? computeReminderDate(rem.dueDate, rem.reminderLeadDays);
-          const overdue = now > rem.dueDate;
-          if (!overdue && now < alertDate) continue;
+          const overdue = deadlinePassed(rem.dueDate, now, rem.user.timezone);
+          if (!overdue && !alertReached(alertDate, now, rem.user.timezone)) continue;
           const status = overdue ? 'OVERDUE' : 'DUE_SOON';
           const changed = status !== rem.status;
           const milestone = `rem_${rem.id}_${status}_${rem.dueDate.toISOString().slice(0, 10)}`;
-          const key = snooze ? `${milestone}_${snooze}` : milestone;
+          // Preserve pre-revision delivery keys for unedited reminders.
+          const occurrence = Number.isSafeInteger(metadata.scheduleRevision)
+            ? milestone + '_' + metadata.scheduleRevision : milestone;
+          const key = snooze ? occurrence + '_' + snooze : occurrence;
           const keys = Array.isArray(metadata.idempotencyKeys) ? metadata.idempotencyKeys : [];
           const duplicate = keys.includes(key);
           if (duplicate) result.skippedDuplicate++;
@@ -90,7 +98,11 @@ export async function processDueReminders(
             continue;
           }
 
-          const where = { id: rem.id, organizationId: rem.organizationId, updatedAt: rem.updatedAt, status: rem.status };
+          const where = {
+            id: rem.id, organizationId: rem.organizationId, userId: rem.userId,
+            updatedAt: rem.updatedAt, status: rem.status, dueDate: rem.dueDate,
+            reminderDate: rem.reminderDate, reminderLeadDays: rem.reminderLeadDays,
+          };
           const channels = jsonObject(rem.reminderChannels);
           const history = Array.isArray(metadata.deliveryHistory) ? metadata.deliveryHistory : [];
           const prior = history.filter(entry => jsonObject(entry).idempotencyKey === key);
@@ -98,10 +110,11 @@ export async function processDueReminders(
           const emailing = prior.some(entry => jsonObject(entry).channel === 'email' &&
             jsonObject(entry).status === 'PENDING' && Date.parse(String(jsonObject(entry).deliveredAt)) > now.getTime() - 300_000);
           let notify = !duplicate && !inAppDone && channels.inApp !== false;
-          let email = !duplicate && channels.email === true;
+          let email = !duplicate && channels.email === true && rem.user.emailOptIn;
           if (notify || email) {
-            const prefs = preferences.get(rem.userId) ?? await getUserNotificationPreferences(rem.userId, rem.organizationId);
-            preferences.set(rem.userId, prefs);
+            const preferenceKey = JSON.stringify([rem.organizationId, rem.userId]);
+            const prefs = preferences.get(preferenceKey) ?? await getUserNotificationPreferences(rem.userId, rem.organizationId);
+            preferences.set(preferenceKey, prefs);
             notify = notify && prefs.inApp && (!overdue || prefs.notifyOnOverdue);
             email = email && prefs.email && (!overdue || prefs.notifyOnOverdue);
           }
@@ -111,7 +124,7 @@ export async function processDueReminders(
             continue;
           }
 
-          const date = rem.dueDate.toISOString().slice(0, 10);
+          const date = deadlineLabel(rem.dueDate, rem.user.timezone).toISOString().slice(0, 10);
           const message = rem.title + (overdue ? ' was' : ' is') + ' due on ' + date + '.';
           const notificationId = randomUUID();
           const deliveredAt = now.toISOString();
@@ -127,7 +140,27 @@ export async function processDueReminders(
           const claimedAt = new Date(Math.max(Date.now(), (rem.updatedAt?.getTime() ?? 0) + 1));
           const committed = await prisma.$transaction(async tx => {
             const claimed = await tx.lifeReminder.updateMany({
-              where,
+              where: {
+                ...where,
+                organization: {
+                  deletedAt: null,
+                  ...(overdue && { organizationSettings: { none: {
+                    category: 'REMINDER_PREFS_' + rem.userId,
+                    settings: { path: ['notifyOnOverdue'], equals: false },
+                  } } }),
+                },
+                user: {
+                  organizationId: rem.organizationId, deletedAt: null, timezone: rem.user.timezone,
+                  ...(email && { email: rem.user.email, emailOptIn: true }),
+                  // Recheck cached channel permissions at the time of the claim.
+                  notificationPreferences: {
+                    none: {
+                      organizationId: rem.organizationId, category: 'GENERAL',
+                      OR: [...(notify ? [{ inApp: false }] : []), ...(email ? [{ email: false }] : [])],
+                    },
+                  },
+                },
+              },
               data: {
                 status, updatedAt: claimedAt,
                 extractedMetadata: {
@@ -175,6 +208,7 @@ export async function processDueReminders(
           const saved = await prisma.lifeReminder.updateMany({
             where: { ...where, updatedAt: claimedAt, status },
             data: {
+              updatedAt: new Date(Math.max(Date.now(), claimedAt.getTime() + 1)),
               extractedMetadata: {
                 ...metadata, idempotencyKeys: accepted ? [...keys, key] : keys,
                 deliveryHistory: [...deliveries, receipt],
@@ -183,19 +217,19 @@ export async function processDueReminders(
             },
           });
           if (!saved.count) throw new Error('Reminder changed during email delivery. Check delivery status.');
-        } catch (err) {
+        } catch {
           result.success = false;
-          result.errors.push({ reminderId: rem.id, error: err instanceof Error ? err.message : 'Reminder processing failed' });
+          result.errors.push({ reminderId: rem.id, error: 'Reminder processing failed. Check preferences and delivery state before retrying.' });
         }
       }
       if (reminders.length < batchSize) break;
       afterId = reminders[reminders.length - 1].id;
     }
-  } catch (err) {
+  } catch {
     result.success = false;
     result.errors.push({
       reminderId: 'GLOBAL',
-      error: err instanceof Error ? err.message : String(err),
+      error: 'Could not load the reminder queue.',
     });
   }
 

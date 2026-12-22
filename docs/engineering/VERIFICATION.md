@@ -1,5 +1,62 @@
 # Verification record
 
+## Checkpoint 9 • Phase 12 independent final audit
+
+Only synthetic fixtures in no-dotenv copies. No live credentials. At ca41deb all 176 incoming changed paths were retained. git diff --check passed. A byte comparison of 1,064 source, configuration and test files matched lk5-parse5-isolated. lk6build-38872 differed only in the final workspace-summary-availability.test.ts fixture correction. The independent Docling service was outside this web run.
+
+- npm run type-check and type-check:all exited 0. npm test -- --silent --runInBand --watch=false passed 715/715 in 96 suites. First full run passed 713/715. The mock omitted clerkId and returned 403 after the active identity check. Added clerk-a to the synthetic profile. Assertions unchanged. Full TypeScript and lint repeated. npm run lint exited 0 with 1,931 warnings. Earlier targeted red tests exposed three account lookup failures, nine reminder regressions, two processor fixture typing issues and a hidden channel reset. All corrected.
+- npm run test:regression passed 40 with no skips. npm run test:migrations passed 19 and role/integrity checks. npm run build exited 0 with 157 static pages. Standalone replay initially hit loopback EACCES. Approved retry exited 0 with 12 HTTP probes, widths 375/768/1440 and security navigation.
+- node --import tsx scripts/retrieval/assistant-journey.mjs and postgres-journey.mjs passed. Five confirmation calls succeeded, six workers produced one delivery and five approvals inserted three reminders exactly once. Local index build held ShareLock. See PERFORMANCE.md.
+- node scripts/evolution/phase-zero-policy-run.mjs verify-45868 --phase-seven and node scripts/evolution/phase-seven-restore.mjs verify-45868 both exited 0. Combined replay included OCR, capture interruptions, stale and revoked approvals, independent deadlines after retry, onboarding, three persisted uploads, archive restoration and currency-separated spending. Restore and reapply preserved selections, redactions, original digest and role restrictions. The numbered matrix below still describes evidence boundaries.
+- The first evaluation command lost flags in PowerShell and ran the proxy. Excluded that result. Explicit --learned --json with no split and then --holdout, --challenge and --blind covered 96 questions. Separate --scale completed. See RETRIEVAL_EVAL.md. npm audit --omit=dev --audit-level=high --json initially failed registry access, then passed on approved retry with 0 critical, 0 high, 18 moderate and 3 low. No severity suppression or automatic dependency fixes.
+- Hosted and production results remain UNVERIFIED. The prior records below are historical.
+
+
+## Phase 11 • Checkpoint 8 • December 22, 2026
+
+**Local results only.** The disposable no-dotenv copy matched 1,063 working-tree paths under src, public, scripts, tests, prisma and selected root configuration. This scope excludes the separate Docling service. No real identities, external delivery or production data were used. The fixture injected a synthetic Clerk identity, local file storage, font responses, a PGlite socket, local Inngest and English OCR data. Hosted operations remain UNVERIFIED. The user requested a stop after Phase 11.
+
+### Reproduction and observed gates
+
+Use the no-dotenv setup and snapshot commands in HANDOFF.md, Checkpoint 6. Never run the database or browser journeys with repository environment files. Temporary run.mjs and replay.mjs helpers live outside Git. The former invokes npm with an allowlisted environment and offline settings. The latter starts standalone Next against a disposable database and blocks off-origin browser requests.
+
+- npm test -- --silent --runInBand --watch=false passed 684 tests in 94 suites. npm run test:regression passed 39 with no skips. npm run test:migrations passed 19 migrations plus isolation, atomic counters and integrity checks. npm run type-check and npm run type-check:all exited 0.
+- npm run build in the separate lk6build-38872 copy exited 0, including 157 static pages. Standalone replay.mjs passed 12 HTTP checks including redirects, anonymous APIs, database health response shape and empty anonymous summary. Chromium passed 375, 768 and 1440 pixel layout and security-anchor checks. npm run lint exited 0 with 1,938 warnings and zero errors. git diff --check passed.
+- node scripts/evolution/phase-zero-policy-run.mjs verify-25172 --phase-seven and node scripts/evolution/phase-seven-restore.mjs verify-25172 exited 0. This historical flag runs integrated local acceptance, including the 320, 390, 768 and 1440 pixel checks. Forward, restore and reapply preserved selections, redaction ranges, original digest and role restrictions. Revoked-account and signed webhook replay checks passed. The provider report recorded zero external requests.
+- Added HTTP assertions for journeys 8, 9 and 12 after that full replay. Ran the extended check separately using --intake-only on verify-9116. The last change was confined to the verification script. Runtime code was unchanged.
+- node --import tsx scripts/retrieval/assistant-journey.mjs and postgres-journey.mjs both exited 0. Native PostgreSQL 18.3 measured 307.8 ms for index creation and 426.3 ms for a 1,000-document search including ten long tails. Prior observations were 301.6 and 499.1 ms. These are single runs under variable load. See PERFORMANCE.md for the paired passage-selection measurements.
+- node --import tsx scripts/retrieval/evaluate.mjs --learned --json with no split flag, then --holdout, --challenge and --blind ran 42, 18, 16 and 20 questions. An initial shell argument error repeated development and was excluded. Holdout Recall@5 for baseline, dense, lexical, hybrid and reranked was 0.8462, 1, 0.9231, 1 and 1. Citation precision was 1 and coverage 0.8125 for all five. Lexical P50/P95 was 3.449/5.5223 ms versus 102.7833/138.3683 ms reranked. These are synthetic retrieval and citation checks. Generated faithfulness, provider latency and cost are unmeasured.
+
+### Journey evidence
+
+| # | Journey | Observed local result | Evidence boundary |
+| --- | --- | --- | --- |
+| 1 | Sign-up and onboarding | auth-flow tests covered provisioning. Chromium completed six steps, recovered from a simulated upload 503 using the same PDF, saved completion and reached the dashboard. A malformed success did not advance the component test. | Hosted sign-up and session issuance unverified. |
+| 2 | Multiple uploads | Chromium submitted two more files in the Vault. Database checks found three distinct completed records with extracted text including the original PDF. | Local storage and queue. |
+| 3 | Extraction and indexing | PDF offsets, DOCX, scanned image fixtures, corrupt inputs, duplicate capture and two searchable generations passed. | Vector worker tests use doubles. Hosted indexing unverified. |
+| 4 | Search | Found a short receipt behind 101 newer distractors. Foreign, archived, deleted and superseded evidence stayed out. | Local database. |
+| 5 | Grounded questions | Distinct deductible quotations matched their source generations. Untrusted instructions did not change reminders. | Extractive answers and local learned evaluation only. |
+| 6 | Open citations | Chromium followed a chat citation by keyboard, verified its document path and found 470.00 in the selected passage. Digest, page and offset checks passed. | Synthetic evidence. |
+| 7 | Version comparison | Saved a linked policy comparison and checked overlapping terms, expiry boundaries, pending capture and stale edits. | Local API and browser. |
+| 8 | Personal records | Created subscriptions over HTTP. A second workspace received 404. PATCH followed by GET persisted PAUSED. Bill conversion and reminder edits also persisted. | Local API and database. |
+| 9 | Subscription spending | HTTP summary kept INR 850.25 separate from USD 10 per month on a USD 120 annual plan. Pausing removed USD from nonzero totals. Assistant checked EUR and USD rounding separately. | No live account or FX rates. |
+| 10 | Confirm deadlines | Chromium retried approval after a simulated 503. Three deadlines persisted through edit. Five concurrent approvals inserted three reminders once. Stale, expired and revoked proposals failed closed. | Local queue and PostgreSQL. |
+| 11 | Notification delivery | Six concurrent PostgreSQL workers produced one notification. Preference and retry paths covered by tests. | External transport and receipt unverified. |
+| 12 | Archive and restore | Archived the uploaded PDF via PATCH, checked stored ARCHIVED state, restored via PATCH and compared ID, workflow, deletion flag and extracted text. Separate route tests covered revoked shares. | Local storage. |
+| 13 | Reprocess failures | Unreadable upload persisted failure. Retry used a fresh run. Reconciliation recovered interrupted work and removed the orphan. Basic processing tests covered late writes and serialization failure. | Legacy basic route uses test doubles. |
+| 14 | Evidence packs | Verified original ZIP bytes, absence of the redaction canary, rejection of same-length replacement with 409, role checks and stale revisions. | Local originals. |
+| 15 | Delete and clean up | Permanent fixture deletion removed capture rows and prior generation access returned 404. Retrieval invalidated stale citations. | External storage and vector purge use doubles. |
+
+### Failures and limits
+
+Old build exits could not be recovered. A separate build avoided the prior Windows Prisma DLL conflict. Initial standalone loopback failed with EACCES and passed in an isolated loopback rerun. verify-45360 stopped because Chromium published its port before its page target. Bounded target polling fixed this in verify-25172. No failing attempt was counted as passing. Hosted integrations, CI, live query plans, production migration and disaster recovery remain unverified. Phase 12 has not started. Production release remains blocked.
+
+## Phase 1 • December 22
+
+Phase 1 local evidence on December 22. In an isolated no-dotenv copy, npm test -- --runInBand --silent passed 632 tests (92 suites), npm run test:regression passed 37 and npm run test:migrations passed 19. The PGlite assistant journey passed with the conversion additions after retrying outside the network sandbox. It checked existing and paid bills, new one-time alerts, archive rejection and preservation of old reminders. Chromium first stopped with EBUSY on DevToolsActivePort. Startup now retries that transient error within the existing timeout. Browser retry and latest dashboard display changes require revalidation.
+
+## Historical records
+
 ## Scope
 
 Loop 0 ran on Windows on 2026-11-28, with Node 24.11.0, npm 11.9.0, and installed Next.js 16.3.8. The initial `main` tip was `b4aa5efac46522e7b8671c9d5af412dfde4254ec`. The working tree already had 62 staged paths and additional unstaged changes. Test results describe that working tree. No environment values or private data are retained in this record.
@@ -329,7 +386,7 @@ The first visual passes exposed a 320 px overflow on the signed-out page, 31 lan
 
 The 32-path checkpoint includes the 16 pending corrections required by the failing standard tests, the two overlapping test and build configurations, the scoped browser fixes and the engineering records. The temporary index passed `git diff --cached --check` and projected 46 remaining staged paths and 14 remaining unstaged paths. Unrelated staged and unstaged diffs matched before and after the projection.
 
-## Loop 16 Independent Final Audit & Production Readiness
+## Earlier release Independent Final Audit & Production Readiness
 
 The audit exported `ee728c7` with `git archive`. Its scoped diff check, 241 Jest tests, 23 Node regressions, 14 migration checks and build-scope TypeScript passed again. The loopback replay passed policy review, file privacy, job recovery, five browser widths and the deliberate database interruption.
 

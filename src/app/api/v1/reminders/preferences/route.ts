@@ -13,9 +13,9 @@ export async function GET() {
 
     const preferences = await getUserNotificationPreferences(user.id, user.organizationId);
     return NextResponse.json({ success: true, preferences });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to fetch preferences' },
+      { error: 'Failed to fetch preferences' },
       { status: 500 }
     );
   }
@@ -26,7 +26,7 @@ export async function PUT(request: NextRequest) {
     const { user, errorResponse } = await requireRecordUser(true);
     if (errorResponse || !user) return errorResponse!;
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => null);
     const parsed = NotificationPreferencesSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
@@ -41,9 +41,9 @@ export async function PUT(request: NextRequest) {
       parsed.data
     );
     return NextResponse.json({ success: true, preferences });
-  } catch (error) {
+  } catch {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : 'Failed to update preferences' },
+      { error: 'Failed to update preferences' },
       { status: 500 }
     );
   }

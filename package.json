@@ -47,6 +47,7 @@
     "test:regression": "node --import tsx --test tests/regression/*.test.ts",
     "check:production-env": "node scripts/validate-production-env.mjs",
     "type-check:all": "tsc --noEmit",
+    "eval:retrieval": "node --import tsx scripts/retrieval/evaluate.mjs",
     "test:migrations": "node scripts/test-migrations.mjs",
     "db:deploy": "prisma migrate deploy",
     "db:status": "prisma migrate status"
@@ -188,6 +189,7 @@
     },
     "inngest": {
       "zod": "4.6.7"
-    }
+    },
+    "parse5": "8.1.1"
   }
 }

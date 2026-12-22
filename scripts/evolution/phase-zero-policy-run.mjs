@@ -179,34 +179,111 @@ try {
       assert.ok(queue.pid && queue.exitCode === null, 'Inngest process exited');
       return /PUT \/api\/inngest 200/.test(readFileSync(nextLog, 'utf8'));
     });
-    if (phaseSix && browserExe) {
-      runReport.emptyVault = await browserReplay({ executable: browserExe, output, origin, nonce, emptyVault: true });
+    async function checkApproval(anchorDate) {
+      const body = new FormData();
+      body.append('file', new File(['Synthetic invoice\nTotal: USD 123.00\nReference: BILL-73194'], 'Synthetic deadlines.txt', { type: 'text/plain' }));
+      const { id } = await request('/api/v1/documents/upload', { body, actor: 'editor' });
+      await until('Deadline fixture extraction', async () => {
+        const detail = await request('/api/v1/documents/' + encodeURIComponent(id));
+        assert.notEqual(detail.processing.currentStatus, 'FAILED');
+        return detail.processing.currentStatus === 'COMPLETED';
+      });
+      const dates = [14, 28, 42].map(days => new Date(Date.parse(anchorDate) + days * 86400000).toISOString().slice(0, 10));
+      runReport.approval = await browserReplay({ executable: browserExe, output, origin, nonce, approval: { id, dates } });
+      const rows = await database.prisma.lifeReminder.findMany({ where: { documentId: id }, orderBy: { dueDate: 'asc' } });
+      assert.deepEqual(rows.map(row => row.dueDate.toISOString().slice(0, 10)), dates);
+      console.log('Three independent deadlines survived retry and document edit');
     }
-    const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
-    const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
-    const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
-    await replayPolicy({ require: context.require, request, database, report: runReport, browser });
-    if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
-    const retiredRoutes = phase === '--phase-two' || captureReplay;
-    if (retiredRoutes) await replayRetiredRoutes(request);
-    if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes };
-    if (captureReplay) runReport.phaseThree = await replayPhaseThree({
-      request, database, require: context.require, queueOrigin, dev, png,
-    });
-    if (retrievalReplay) runReport.phaseFour = await replayPhaseFour({ request, database });
-    if (integrityReplay) {
-      runReport.evidenceIntegrity = {};
-      const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
-      await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
+    async function checkIntake() {
+      const pdf = await context.require('pdf-lib').PDFDocument.create();
+      pdf.addPage().drawText('Synthetic intake receipt. Reference LK-77193. Total USD 21.35.');
+      const names = ['Intake-retry.pdf', 'Batch-A.txt', 'Batch-B.txt'];
+      const intake = names.map(name => path.join(output, name));
+      writeFileSync(intake[0], await pdf.save());
+      for (const i of [1, 2]) writeFileSync(intake[i], 'Synthetic batch receipt ' + i + ' Total USD ' + (31 + i) + '.00');
+      runReport.intake = await browserReplay({ executable: browserExe, output, origin, nonce, intake });
+      await until('Three distinct completed uploads', async () => {
+        const rows = await database.prisma.document.findMany({
+          where: { organizationId: 'phase-zero-alpha', uploadedById: 'phase-zero-editor', name: { in: names } },
+          select: { name: true, processing: true, extractedText: true },
+        });
+        assert.ok(rows.length <= 3, 'Unexpected duplicate intake records');
+        if (rows.length !== 3 || !rows.every(row => row.processing.currentStatus === 'COMPLETED')) return false;
+        assert.deepEqual(rows.map(row => row.name).sort(), [...names].sort());
+        return rows.every(row => row.extractedText?.includes('Synthetic'));
+      });
+      console.log('Onboarding retry, dashboard and two-file Vault upload passed with three persisted extractions');
+      const readUpload = () => database.prisma.document.findFirstOrThrow({
+        where: { organizationId: 'phase-zero-alpha', uploadedById: 'phase-zero-editor', name: names[0] },
+        select: { id: true, workflowStatus: true, extractedText: true, deletedAt: true },
+      });
+      const before = await readUpload();
+      const endpoint = '/api/v1/documents/' + encodeURIComponent(before.id);
+      await request(endpoint, { actor: 'editor', method: 'PATCH', body: { workflowStatus: 'ARCHIVED' } });
+      assert.equal((await readUpload()).workflowStatus, 'ARCHIVED');
+      await request(endpoint, { actor: 'editor', method: 'PATCH', body: { restore: true } });
+      assert.deepEqual(await readUpload(), before);
+      runReport.intake.archiveRestore = true;
+
+      const subscriptions = '/api/v1/records/subscriptions';
+      const create = async (currency, price, billingFrequency) => {
+        const { item } = await request(subscriptions, { status: 201,
+          body: { name: 'Fixture ' + currency, provider: 'Synthetic', currency, price, billingFrequency } });
+        assert.ok(item.id);
+        return subscriptions + '/' + encodeURIComponent(item.id);
+      };
+      const totals = async () => (await request('/api/v1/records/summary')).metrics.monthlySubscriptionSpend
+        .filter(row => row.amount !== 0);
+      const annual = await create('USD', 120, 'ANNUAL');
+      await create('INR', 850.25, 'MONTHLY');
+      await request(annual, { actor: 'foreign', status: 404 });
+      assert.deepEqual(await totals(), [{ currency: 'INR', amount: 850.25 }, { currency: 'USD', amount: 10 }]);
+      await request(annual, { method: 'PATCH', body: { status: 'PAUSED' } });
+      assert.equal((await request(annual)).item.status, 'PAUSED');
+      assert.deepEqual(await totals(), [{ currency: 'INR', amount: 850.25 }]);
+      runReport.intake.subscriptionEditAndTotals = true;
+      console.log('Archive and restore, private subscription edits and currency-separated spending passed');
     }
-    if (phaseSix) {
-      runReport.phaseSix = {};
-      const integratedBrowser = browserExe && (integrated => browserReplay({ executable: browserExe, output, origin, nonce, integrated }));
-      await replayPhaseSix({ request, database, require: context.require, dev, anchor: runReport.fixture.anchorDate,
-        report: runReport.phaseSix, browser: integratedBrowser });
+    if (phase === '--intake-only') {
+      assert.ok(browserExe, 'Intake requires Chromium');
+      await checkIntake();
+    } else if (phase === '--approval-only') {
+      assert.ok(browserExe, 'Approval requires Chromium');
+      await checkApproval(new Date().toISOString().slice(0, 10));
+    } else {
+      if (phaseSix && browserExe) {
+        runReport.emptyVault = await browserReplay({ executable: browserExe, output, origin, nonce, emptyVault: true });
+      }
+      const phaseTwo = phase === '--phase-two' || phase === '--phase-two-baseline' || captureReplay;
+      const legacy = phaseTwo ? await readLegacyDocument({ request, database }) : undefined;
+      const browser = browserExe && (documentId => browserReplay({ executable: browserExe, output, origin, nonce, documentId, legacy }));
+      await replayPolicy({ require: context.require, request, database, report: runReport, browser });
+      if (phase === '--phase-one' || phaseTwo) runReport.phaseOne = await replayPhaseOne({ request, database });
+      const retiredRoutes = phase === '--phase-two' || captureReplay;
+      if (retiredRoutes) await replayRetiredRoutes(request);
+      if (phaseTwo) runReport.phaseTwo = { legacyDownload: true, retiredRoutes };
+      if (captureReplay) runReport.phaseThree = await replayPhaseThree({
+        request, database, require: context.require, queueOrigin, dev, png,
+      });
+      if (retrievalReplay) runReport.phaseFour = await replayPhaseFour({ request, database });
+      if (integrityReplay) {
+        runReport.evidenceIntegrity = {};
+        const packBrowser = browserExe && (evidencePack => browserReplay({ executable: browserExe, output, origin, nonce, evidencePack }));
+        await replayEvidenceIntegrity({ request, database, require: context.require, dev, report: runReport.evidenceIntegrity, browser: packBrowser });
+      }
+      if (phaseSix) {
+        runReport.phaseSix = {};
+        const integratedBrowser = browserExe && (integrated => browserReplay({ executable: browserExe, output, origin, nonce, integrated }));
+        await replayPhaseSix({ request, database, require: context.require, dev, anchor: runReport.fixture.anchorDate,
+          report: runReport.phaseSix, browser: integratedBrowser });
+      }
+      if (phaseSeven) runReport.phaseSeven = await replayReleaseBoundaries({ origin, request, prisma: database.prisma, require: context.require });
+      if (phaseSeven && browserExe) {
+        await checkApproval(runReport.fixture.anchorDate);
+        await checkIntake();
+      }
+      if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
     }
-    if (phaseSeven) runReport.phaseSeven = await replayReleaseBoundaries({ origin, request, prisma: database.prisma, require: context.require });
-    if (!browser) console.log('Chromium unverified. Set PHASE0_CHROMIUM to replay the browser.');
   }
 } catch (error) {
   runReport.failure = error.message;

@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
     const scope = constraints.length ? { AND: constraints } : {}
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(8_000)])
     const started = performance.now()
-    const { sources, limited } = await readVaultEvidence(organizationId, scope, question)
+    const { sources, limited, incomplete } = await readVaultEvidence(organizationId, scope, question)
     signal.throwIfAborted()
     const proposed = rankEvidence(question, sources)
     const current = await recheckVaultEvidence(organizationId, scope, [...new Set(proposed.map(span => span.documentId))])
@@ -68,7 +68,12 @@ export async function POST(request: NextRequest) {
     }))
     return NextResponse.json({
       id: randomUUID(), role: 'assistant', model: 'vault-evidence',
-      content: evidenceAnswer(spans),
+      content: [
+        evidenceAnswer(spans),
+        limited ? 'Only the first 100 matching documents were checked. Narrow your search for more matches.' : '',
+        incomplete || spans.length !== proposed.length
+          ? 'Some document text was unavailable, incomplete or changed during this search.' : '',
+      ].filter(Boolean).join('\n\n'),
       citations, abstained: spans.length === 0,
       usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
       metadata: { latency: Math.round(performance.now() - started), provider: 'local', candidateLimitReached: limited },

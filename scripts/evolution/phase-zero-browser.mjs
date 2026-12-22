@@ -3,8 +3,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fixtureEnvironment, identityHeader, launch, stop, until } from './phase-zero-local.mjs';
 
-export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack, integrated, emptyVault, capacitySurfaces }) {
-  const variant = capacitySurfaces ? `-capacity-${capacitySurfaces[0].name}` : emptyVault ? '-empty' : integrated ? '-integrated' : evidencePack ? '-pack' : '';
+export async function browserReplay({ executable, output, origin, nonce, documentId, legacy, evidencePack, integrated, emptyVault, capacitySurfaces, approval, intake }) {
+  const variant = intake ? '-intake' : approval ? '-approval' : capacitySurfaces ? `-capacity-${capacitySurfaces[0].name}` : emptyVault ? '-empty' : integrated ? '-integrated' : evidencePack ? '-pack' : '';
   const profile = path.join(output, `chromium-${process.pid}${variant}`);
   const child = launch(executable, ['--headless=new', '--disable-gpu', '--remote-debugging-port=0', '--no-first-run',
     '--disable-background-networking', '--disable-extensions', '--remote-debugging-address=127.0.0.1',
@@ -18,12 +18,21 @@ export async function browserReplay({ executable, output, origin, nonce, documen
     const debuggerPort = await until('Chromium DevTools', () => {
       assert.ok(child.pid && child.exitCode === null, 'Chromium exited');
       try { return Number(readFileSync(path.join(profile, 'DevToolsActivePort'), 'utf8').split('\n')[0]); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; return false; }
+      catch (error) {
+        // Windows can briefly lock this file while Chromium publishes its port.
+        if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error;
+        return false;
+      }
     }, 20000);
     const debuggerOrigin = `http://127.0.0.1:${debuggerPort}`;
-    const targets = await (await fetch(`${debuggerOrigin}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
-    const target = targets.find(entry => entry.type === 'page');
-    assert.ok(target, 'Chromium page target missing');
+    // The debugging port can be published before the first page is ready.
+    const target = await until('Chromium page target', async () => {
+      assert.equal(child.exitCode, null, 'Chromium exited during startup');
+      const response = await fetch(`${debuggerOrigin}/json/list`, { signal: AbortSignal.timeout(5000) });
+      assert.ok(response.ok, 'DevTools target lookup failed');
+      const targets = await response.json();
+      return targets.find(entry => entry.type === 'page' && entry.webSocketDebuggerUrl);
+    }, 20000);
     ws = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
       ws.addEventListener('open', resolve, { once: true });
@@ -82,6 +91,109 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       { urlPattern: `${origin}/*`, block: false }, { urlPattern: 'https://*', block: true }, { urlPattern: 'http://*', block: true },
     ] });
     await command('Network.setCookie', { name: identityHeader, value: `${nonce}:editor`, url: origin, httpOnly: true, sameSite: 'Strict' });
+    if (intake) {
+      async function submit(label) {
+        const button = `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled)`;
+        await until(label, () => evaluate(`Boolean(${button})`));
+        await evaluate(`(${button}).focus()`);
+        await press('Enter', 13);
+      }
+      async function choose(files) {
+        const { root } = await command('DOM.getDocument');
+        const { nodeId } = await command('DOM.querySelector', { nodeId: root.nodeId,
+          selector: files.length === 1 ? 'input[type=file]' : 'input[type=file][multiple][aria-label="Document files"]' });
+        assert.ok(nodeId, 'Expected file input');
+        await command('DOM.setFileInputFiles', { nodeId, files });
+      }
+      await command('Page.navigate', { url: origin + '/onboarding' });
+      const step = n => until('Onboarding step ' + n, () =>
+        evaluate(`document.readyState === 'complete' && document.querySelector('progress')?.value === ${n}`));
+      await step(1);
+      for (const n of [2, 3]) { await submit('Continue'); await step(n); }
+      await evaluate(`(() => {
+        const original = window.fetch;
+        window.fetch = function(url, options) {
+          if (url !== '/api/v1/documents/upload' || options?.method !== 'POST') return original.apply(this, arguments);
+          window.fetch = original;
+          return Promise.resolve(Response.json({error: 'Synthetic intake outage'}, {status: 503}));
+        };
+      })()`);
+      await choose([intake[0]]);
+      await until('Onboarding outage', () => evaluate("document.body.innerText.includes('Synthetic intake outage')"));
+      assert.equal(await evaluate("document.querySelector('input[type=file]').value"), '');
+      await choose([intake[0]]);
+      await until('Same file accepted', () => evaluate("document.body.innerText.includes('Document securely deposited!')"));
+      await photos('onboarding-retry');
+      for (const n of [4, 5, 6]) { await submit('Continue'); await step(n); }
+      assert.equal(await evaluate("localStorage.getItem('lifekeeper_onboarding_completed')"), null);
+      await submit('Enter Dashboard');
+      await until('Dashboard after onboarding', () => evaluate("location.pathname === '/dashboard'"));
+      assert.equal(await evaluate("localStorage.getItem('lifekeeper_onboarding_completed')"), 'true');
+      await command('Page.navigate', { url: origin + '/documents' });
+      await until('Deposited PDF in Vault', () => evaluate("document.body.innerText.includes('Intake-retry.pdf')"));
+      await submit('Upload Document');
+      await until('Batch input', () => evaluate("Boolean(document.querySelector('input[type=file][multiple]'))"));
+      await choose(intake.slice(1));
+      await submit('Upload 2 Files');
+      await until('Both batch documents in Vault', () => evaluate(
+        "!document.querySelector('[role=dialog]') && ['Batch-A.txt','Batch-B.txt'].every(name => document.body.innerText.includes(name))"));
+      assert.deepEqual(errors, [], 'Uncaught browser exceptions');
+      return { sameFileRetry: true, dashboard: true, batch: 2, screenshots };
+    }
+    if (approval) {
+      const { id, dates } = approval;
+      const field = key => `document.querySelector('input[id$="-${key}-date"]')`;
+      const button = title => `Array.from(document.querySelectorAll('button')).find(item => item.textContent.trim() === ${JSON.stringify(title)} && !item.disabled)`;
+      async function submit(title) {
+        await until(title, () => evaluate(`Boolean(${button(title)})`));
+        await evaluate(`(${button(title)}).focus()`);
+        await press('Enter', 13);
+      }
+      async function change(key, value) {
+        await evaluate(`(() => {
+          const input = ${field(key)};
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, ${JSON.stringify(value)});
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.dispatchEvent(new Event('change', { bubbles: true }));
+        })()`);
+      }
+      await command('Page.navigate', { url: origin + '/documents/' + id });
+      await until('Editable deadline fields', () => evaluate(`document.readyState === 'complete' && ${field('due')}?.readOnly === false`));
+      for (const [index, key] of ['due', 'renewal', 'expiration'].entries()) await change(key, dates[index]);
+      const preview = `${JSON.stringify(dates)}.every(date => document.body.innerText.includes(date))`;
+      await until('All three dates in preview', () => evaluate(preview)).catch(async error => {
+        await photos('approval-failure');
+        throw error;
+      });
+      // Fail exactly one submission before it reaches the server. Retry uses the real endpoint.
+      await evaluate(`(() => {
+        const original = window.fetch;
+        window.fetch = function(url, options) {
+          if (url !== '/api/v1/documents/${id}/intelligence/approve' || options?.method !== 'POST') return original.apply(this, arguments);
+          window.fetch = original;
+          return Promise.resolve(Response.json({ error: 'Synthetic transient failure' }, { status: 503 }));
+        };
+      })()`);
+      const approve = 'Approve & Create Records';
+      await submit(approve);
+      await until('Retry feedback', () => evaluate("document.body.innerText.includes('Synthetic transient failure')"));
+      assert.equal(await evaluate(preview), true);
+      await submit(approve);
+      await until('Visible created reminder count', () => evaluate("document.body.innerText.includes('Approved. Created 3 reminders')"));
+      await photos('approval-count');
+      await submit('Edit document details');
+      await until('Deadline editing', () => evaluate(`${field('due')}.readOnly === false`));
+      await change('due', dates[1]);
+      await submit('Save document details');
+      await until('Existing reminders retained', () => evaluate("document.body.innerText.includes('Existing records and reminders are unchanged.')"));
+      await evaluate("localStorage.setItem('theme', 'dark')");
+      await command('Page.reload', { ignoreCache: true });
+      await until('Dark document review', () => evaluate("document.documentElement.classList.contains('dark')"));
+      await until('Persisted deadline edit', () => evaluate(`${field('due')}?.readOnly && ${field('due')}.value === '${dates[1]}'`));
+      assert.deepEqual(errors, [], 'Uncaught browser exceptions');
+      await photos('approval-dark');
+      return { retryAfterSimulated503: true, visibleCount: 3, persistedEdit: true, screenshots };
+    }
     if (capacitySurfaces) {
       await command('Network.setCacheDisabled', { cacheDisabled: true });
       await command('Page.addScriptToEvaluateOnNewDocument', { source: `
@@ -126,8 +238,8 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       const upload = "Array.from(document.querySelectorAll('main button')).find(item => item.textContent.trim() === 'Upload document')";
       await evaluate(`(${upload}).focus()`);
       await press('Enter', 13);
-      const picker = "Array.from(document.querySelectorAll('[role=dialog] button')).find(item => item.textContent.trim() === 'Choose a document file')";
-      await until('Labeled file picker', () => evaluate(`Boolean(${picker}) && Boolean(document.querySelector('input[type=file][aria-label="Document file"]'))`));
+      const picker = "Array.from(document.querySelectorAll('[role=dialog] button')).find(item => item.textContent.trim() === 'Choose document files')";
+      await until('Labeled file picker', () => evaluate(`Boolean(${picker}) && Boolean(document.querySelector('input[type=file][multiple][aria-label="Document files"]'))`));
       await command('Page.setInterceptFileChooserDialog', { enabled: true });
       await evaluate(`(${picker}).focus()`);
       await press('Enter', 13);
@@ -240,6 +352,26 @@ export async function browserReplay({ executable, output, origin, nonce, documen
       assert.ok(!alert, alert);
       return evaluate("document.body.textContent.includes('Saved to version history')");
     }, 20000);
+    const chat = new URL('/chat', origin);
+    chat.searchParams.set('docId', documentId);
+    chat.searchParams.set('prompt', 'Find premium AG-426918');
+    await command('Page.navigate', { url: chat.href });
+    const send = "document.querySelector('[aria-label=\"Send query\"]')";
+    await until('Selected source chat ready for keyboard submit', () =>
+      evaluate('Boolean(' + send + ') && !(' + send + ').disabled'));
+    assert.equal(await evaluate("document.querySelector('textarea[aria-label]')?.value"), chat.searchParams.get('prompt'));
+    assert.equal(await evaluate("location.search"), chat.search);
+    await evaluate('(' + send + ').focus()');
+    await press('Enter', 13);
+    const citation = "document.querySelector('a[href*=\"?span=\"]')";
+    await until('Chat citation', () => evaluate('Boolean(' + citation + ')'));
+    assert.equal(await evaluate('(' + citation + ').pathname'), '/documents/' + documentId);
+    await photos('assistant-citation');
+    await evaluate('(' + citation + ').focus()');
+    await press('Enter', 13);
+    await until('Verified renewal quote on the selected document', () =>
+      evaluate("document.getElementById('source-passage')?.textContent.includes('470.00')"));
+    await photos('verified-passage');
     if (legacy) {
       await command('Page.navigate', { url: `${origin}/documents/${legacy.id}` });
       const preview = "Array.from(document.querySelectorAll('button')).find(button => button.textContent.trim() === 'File Preview')";

@@ -1,7 +1,6 @@
 import { DocumentSection, DocumentTable, DocumentImage } from '@/types/documents'
 const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 
-
 /**
  * Service for integrating tables and images into document sections at correct positions
  */
@@ -15,7 +14,6 @@ export class ContentIntegrator {
     tables: Partial<DocumentTable>[],
     images: Partial<DocumentImage>[]
   ): DocumentSection[] {
-    console.log(`🔄 Integrating ${tables.length} tables and ${images.length} images into ${sections.length} sections`)
 
     const enhancedSections = sections.map(section => {
       const sectionPageNumber = section.pageNumber || 1
@@ -51,7 +49,6 @@ export class ContentIntegrator {
       }
     })
 
-    console.log(`✅ Content integration complete`)
     return enhancedSections
   }
 

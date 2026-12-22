@@ -12,7 +12,7 @@ jest.mock('@/lib/prisma', () => ({
     user: { findUnique: async () => ({ id: 'owner', organizationId: 'org', role: 'OWNER' }) },
     document: { findUnique: jest.fn(), update: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(async () => []) },
     ...Object.fromEntries(['personalSubscription', 'personalBill', 'personalWarranty', 'lifeAsset', 'lifeReminder']
-      .map(model => [model, { findMany: async () => [] }])),
+      .map(model => [model, { findMany: jest.fn(async () => []) }])),
   },
 }));
 jest.mock('@/lib/db', () => {
@@ -44,6 +44,36 @@ beforeEach(() => {
   row = fixture();
   (prisma.document.findUnique as jest.Mock).mockImplementation(async () => ({ ...row }));
   (prisma.document.update as jest.Mock).mockImplementation(async ({ data }) => Object.assign(row, data));
+});
+
+test('malformed, oversized and interrupted edits fail without exposing database details', async () => {
+  for (const [body, status] of [['{', 400], ['null', 400], ['[]', 400], ['x'.repeat(4194305), 413]] as const) {
+    expect((await PATCH(new NextRequest(url, { method: 'PATCH', body }), context)).status).toBe(status);
+  }
+  expect(prisma.document.update).not.toHaveBeenCalled();
+  const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  try {
+    (prisma.document.update as jest.Mock).mockRejectedValueOnce(new Error('private document values'));
+    const response = await archive();
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain('private document values');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('private document values');
+  } finally { log.mockRestore(); }
+});
+
+test('generic edits cannot replace worker state, evidence or reviewed intelligence', async () => {
+  for (const [section, body] of [
+    ['processing', { currentStatus: 'COMPLETED' }], ['embeddings', { vectors: [] }],
+    ['content', { data: { capture: {} } }], ['analysis', { intelligenceReview: {} }],
+    ['', { workflowStatus: 'UNKNOWN' }], ['', { content: { capture: null } }],
+    ['', { aiData: { analysis: { intelligence: {} } } }],
+  ] as const) {
+    const response = await PATCH(new NextRequest(url + '?section=' + section, {
+      method: 'PATCH', body: JSON.stringify(body),
+    }), context);
+    expect(response.status).toBe(400);
+  }
+  expect(prisma.document.update).not.toHaveBeenCalled();
 });
 
 test.each(['APPROVED', 'REVIEW', 'REJECTED', 'DRAFT'])('archive and restore preserve %s without reviving links', async status => {
@@ -84,5 +114,28 @@ test('archived and deleted records are filtered before sharing, public reads and
   expect((await openShare(new NextRequest(url, { method: 'POST' }), { params: Promise.resolve({ token }) })).status).toBe(404);
   expect(prisma.document.findFirst).toHaveBeenLastCalledWith({ where: active });
   expect((await search(new NextRequest('http://localhost/api/v1/search/global?q=policy'))).status).toBe(200);
-  expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ deletedAt: null, workflowStatus: { not: 'ARCHIVED' } }) }));
+  expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ deletedAt: null, workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] } }) }));
+});
+
+test('private search routes bill hits to their exact Records tab and escapes identifiers', async () => {
+  (prisma.personalBill.findMany as jest.Mock).mockResolvedValueOnce([{
+    id: 'water&other', provider: 'Water', amount: 0, currency: 'EUR', paymentStatus: 'UPCOMING',
+    dueDate: new Date('2027-01-02'), updatedAt: new Date(),
+  }]);
+  const response = await search(new NextRequest('http://localhost/api/v1/search/global?q=water'));
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  expect((await response.json()).results[0]).toMatchObject({
+    href: '/records?tab=bills&record=water%26other', snippet: expect.stringMatching(/EUR\s0\.00/),
+  });
+});
+
+test('search keeps the earliest case-insensitive hit even when it is the last query term', async () => {
+  (prisma.document.findMany as jest.Mock).mockResolvedValueOnce([{
+    id: 'doc', name: 'Synthetic', extractedText: 'EARLY ' + 'x'.repeat(50000) + ' late', updatedAt: new Date(),
+  }]);
+  const response = await search(new NextRequest('http://localhost/api/v1/search/global?q=late+early'));
+  expect((await response.json()).results[0].snippet).toBe('EARLY ' + 'x'.repeat(154) + '...');
+  expect(prisma.personalBill.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+    select: expect.not.objectContaining({ notes: true }),
+  }));
 });

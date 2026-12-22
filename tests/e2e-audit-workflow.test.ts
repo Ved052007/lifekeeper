@@ -156,6 +156,7 @@ jest.mock('@/lib/supabase', () => ({
 }));
 
 const mockPrisma: any = {
+    $queryRaw: jest.fn(async () => []),
   user: {
     create: jest.fn(async ({ data }: any) => {
       const now = new Date();
@@ -938,4 +939,26 @@ describe('Lifekeeper Comprehensive Audit: E2E Workflow, Tenant Isolation & Secur
     expect(r3.headers['X-RateLimit-Remaining']).toBe('0');
     expect(Number(r3.headers['Retry-After'])).toBeGreaterThanOrEqual(1);
   });
+});
+
+test('download and generic API failures keep provider details out of logs and responses', async () => {
+  const { auth } = await import('@clerk/nextjs/server');
+  const { handleApiError } = await import('@/lib/api-errors');
+  const secret = 'synthetic-private-provider-detail';
+  const failure = new Error(secret);
+  (auth as unknown as jest.Mock).mockRejectedValueOnce(failure);
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const response = await downloadDocumentGET(new NextRequest('http://localhost/api/v1/documents/doc/download'), {
+      params: Promise.resolve({ id: 'doc' }),
+    });
+    for (const result of [response, handleApiError(failure)]) {
+      expect(result.status).toBe(500);
+      expect(await result.text()).not.toContain(secret);
+    }
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log.mock.calls.flat().map(String).join(' ')).not.toContain(secret);
+  } finally {
+    log.mockRestore();
+  }
 });

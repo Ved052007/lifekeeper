@@ -20,7 +20,13 @@ export async function replayPhaseOne({ request, database }) {
   const viewerRead = await request(assistant, { actor: 'viewer', body: { messages: [{ role: 'user', content: 'Show my upcoming reminders' }] } });
   assert.ok(viewerRead.message.content);
   assert.equal(viewerRead.pendingConfirmation, undefined);
-  const generated = await request(assistant, { actor: 'editor', body: { messages: [{ role: 'user', content: 'Remind me to check the synthetic policy.' }] } });
+  const ambiguous = await request(assistant, { actor: 'editor', body: { messages: [{ role: 'user', content: 'Remind me to check the synthetic policy.' }] } });
+  assert.equal(ambiguous.pendingConfirmation, undefined);
+  assert.match(ambiguous.message.content, /What date/i);
+  assert.equal(await prisma.assistantWriteIntent.count(), 0);
+  const generated = await request(assistant, { actor: 'editor', body: {
+    messages: [{ role: 'user', content: 'Remind me to check the synthetic policy on 2034-06-30.' }],
+  } });
   const intent = generated.pendingConfirmation;
   assert.ok(intent.id && intent.expiresAt);
   assert.equal(await prisma.lifeReminder.count({ where: { organizationId, title: intent.payload.title } }), 0);

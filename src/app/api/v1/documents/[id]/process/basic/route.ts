@@ -1,7 +1,15 @@
-import { processingSnapshot, processingTransition, updateProcessingState, jsonObject, updateProcessingDocument, ProcessingConflictError } from '@/lib/documents/processing-state';
+import type { Document } from '@prisma/client'
+import {
+  jsonObject, processingJson, processingSnapshot, processingTransaction,
+  processingTransition, ProcessingConflictError, updateProcessingDocument
+} from '@/lib/documents/processing-state'
+import { activeEvidence } from '@/lib/documents/policy-versions'
+import { getCurrentUser } from '@/lib/auth'
+import { canAccessDocument } from '@/lib/security/access-policy'
+import { readBoundedJson, RequestBodyError } from '@/lib/security/request-body'
 import { serializeDocument } from '@/lib/documents/document-response';
 import { DocumentType } from '@/types/documents';
-import { guardDocumentMutation } from '@/lib/security/document-route-guard';
+
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@clerk/nextjs/server'
 import { prisma } from '@/lib/db'
@@ -56,7 +64,7 @@ const BasicProcessingSchema = z.object({
  *     summary: Basic document processing
  *     description: |
  *       Performs basic document processing including text extraction, structure parsing,
- *       and field updates. This is fast, low-cost processing without heavy AI analysis.
+ *       and field updates. Structure parsing may use an AI provider.
  *
  *       **Includes:**
  *       - Text extraction (extractedText)
@@ -64,8 +72,8 @@ const BasicProcessingSchema = z.object({
  *       - User field updates (tags, setAsideType, naicsCodes)
  *       - Basic metadata updates
  *
- *       **Processing Time:** ~2-5 seconds
- *       **Cost:** Low (minimal AI usage)
+ *       Processing time depends on the source file and enabled operations.
+ *
  *     tags:
  *       - Document Processing
  *     security:
@@ -192,270 +200,136 @@ const BasicProcessingSchema = z.object({
  *       500:
  *         description: Internal server error
  */
+const failureMessage = 'Basic processing failed'
+type Claim = { organizationId: string; runId: string }
+
+function assertActiveRun(document: Document, runId: string) {
+  const state = processingSnapshot(document.processing)
+  if (state.runId !== runId || state.currentStatus !== 'PROCESSING' ||
+      document.workflowStatus === 'ARCHIVED' || document.workflowStatus === 'REJECTED') {
+    throw new ProcessingConflictError()
+  }
+}
+
+function conflict() {
+  return NextResponse.json({ error: 'Document processing state changed. Refresh and try again.' }, { status: 409 })
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const permissionError = await guardDocumentMutation((await params).id, 'WRITE');
-  if (permissionError) return permissionError;
-
   const startTime = Date.now()
-  const documentId = (await params).id
-  let activeRunId: string | undefined;
+  const { id: documentId } = await params
+  let claim: Claim | undefined
+  let completed = false
 
   try {
     const { userId } = await auth()
-    if (!userId) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    if (!documentId) return NextResponse.json({ error: 'Document ID required' }, { status: 400 })
 
-    const resolvedParams = await params
-
-    if (!documentId) {
-      return NextResponse.json({ error: 'Document ID required' }, { status: 400 })
-    }
-
-    // Parse and validate request body
-    const body = await request.json().catch(() => ({}))
+    const user = await getCurrentUser({ throwOnError: true })
+    if (!user?.organizationId) return NextResponse.json({ error: 'Account unavailable' }, { status: 403 })
+    const body = request.body ? await readBoundedJson(request, 64 * 1024) : {}
     const validation = BasicProcessingSchema.safeParse(body)
-
     if (!validation.success) {
-      return NextResponse.json(
-        {
-          error: 'Invalid request data',
-          details: validation.error.format()
-        },
-        { status: 400 }
-      )
+      return NextResponse.json({ error: 'Invalid request data', details: validation.error.format() }, { status: 400 })
     }
 
     const { extractText, parseStructure, updateFields, options } = validation.data
-
-    console.log('🔧 Basic Processing Request:', {
-      documentId,
-      extractText,
-      parseStructure,
-      hasFieldUpdates: !!updateFields,
-      options
-    })
-
-    // Get user info
-    const user = await prisma.user.findUnique({
-      where: { clerkId: userId },
-      select: { id: true, organizationId: true }
-    })
-
-    if (!user) {
-      return NextResponse.json({ error: 'User not found' }, { status: 404 })
-    }
-
-    // Get document and verify access
-    const document = await prisma.document.findUnique({
-      where: { id: documentId },
-      select: {
-        id: true,
-        organizationId: true,
-        name: true,
-        filePath: true,
-        mimeType: true,
-        extractedText: true,
-        content: true,
-        processing: true,
-        tags: true,
-        description: true,
-        documentType: true
+    const { organizationId } = user
+    const where = { id: documentId, organizationId, ...activeEvidence }
+    const started = await processingTransaction(prisma, async tx => {
+      const document = await tx.document.findFirst({
+        where,
+        select: {
+          id: true, organizationId: true, uploadedById: true, sharing: true,
+          processing: true, filePath: true, extractedText: true, content: true
+        }
+      })
+      if (!document) return NextResponse.json({ error: 'Document not found' }, { status: 404 })
+      if (!canAccessDocument(user, document, 'WRITE')) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
       }
+      if (!document.filePath) {
+        return NextResponse.json({ error: 'Document has no file attached. Please upload a file first.' }, { status: 400 })
+      }
+      const current = processingSnapshot(document.processing)
+      if (['PROCESSING', 'QUEUED', 'VECTORIZING'].includes(current.currentStatus)) {
+        return NextResponse.json({ error: 'Document is already being processed' }, { status: 409 })
+      }
+
+      // A retry must never inherit ownership or timing from a terminal run.
+      const next = processingTransition({ ...current, runId: null, startedAt: null }, 'PROCESSING', null, {
+        progress: 10, currentStep: 'Basic processing'
+      })
+      if (!next.runId) throw new Error('Missing processing run')
+      await tx.document.update({
+        where, data: { processing: processingJson(next) }, select: { id: true }
+      })
+      return { document, runId: next.runId }
     })
+    if (started instanceof NextResponse) return started
+    const { document, runId } = started
+    claim = { organizationId, runId }
 
-    if (!document) {
-      return NextResponse.json({ error: 'Document not found' }, { status: 404 })
-    }
-
-    // Verify user has access to the document's organization
-    if (document.organizationId !== user.organizationId) {
-      return NextResponse.json({ error: 'Access denied' }, { status: 403 })
-    }
-
-    // Check if document has a file attached
-    if (!document.filePath) {
-      return NextResponse.json(
-        { error: 'Document has no file attached. Please upload a file first.' },
-        { status: 400 }
-      )
-    }
-
-    // Check if already processing (unless overwrite is enabled)
-    if (['PROCESSING', 'QUEUED'].includes(processingSnapshot(document.processing).currentStatus)) {
-      return NextResponse.json(
-        { error: 'Document is already being processed' },
-        { status: 409 }
-      )
-    }
-
-    // Track completed operations
     const completedOperations: string[] = []
-    const processingEvents: any[] = []
-
-    // Update processing status
-    const currentProcessing = processingSnapshot(document.processing)
-
-    currentProcessing.currentStatus = 'PROCESSING'
-    currentProcessing.progress = 10
-    currentProcessing.events = [
-      ...currentProcessing.events,
-      {
-        id: `evt_${Date.now()}_basic_start`,
-        eventType: 'STARTED',
-        message: 'Basic processing started',
-        timestamp: new Date().toISOString(),
-        success: true,
-        metadata: { level: 'basic', options }
-      }
-    ]
-
-    const started = await updateProcessingState(documentId, current => {
-      if (['PROCESSING', 'QUEUED'].includes(current.currentStatus)) throw new ProcessingConflictError();
-      return processingTransition(current, 'PROCESSING');
-    }, user.organizationId)
-    const runId = processingSnapshot(started.processing).runId ?? undefined
-    activeRunId = runId
-    const updateResult = (transform: Parameters<typeof updateProcessingDocument>[2]) => updateProcessingDocument(documentId, user.organizationId, transform, runId)
-
-
-    // 1. Text Extraction
     let extractedText = document.extractedText
-    if (extractText && (!extractedText || options?.overwrite)) {
-      console.log('📄 Starting text extraction...')
-
-      try {
-        // Import document processor for text extraction
-        const { documentProcessor } = await import("@/lib/ai/document-processor")
-
-        // Extract text only (basic operation)
-        const extractionResult = await documentProcessor.extractTextOnly(documentId, options?.overwrite)
-
-        if (extractionResult.success && extractionResult.extractedText) {
-          extractedText = extractionResult.extractedText
-          completedOperations.push('text_extraction')
-          currentProcessing.progress = 40
-
-          console.log('✅ Text extraction completed:', extractedText.length, 'characters')
-        } else {
-          throw new Error(extractionResult.error || 'Text extraction failed')
-        }
-      } catch (extractionError) {
-        console.error('❌ Text extraction error:', extractionError)
-        throw extractionError
-      }
-    } else if (extractedText) {
+    if (extractText && (!extractedText?.trim() || options?.overwrite)) {
+      const { documentProcessor } = await import('@/lib/ai/document-processor')
+      const result = await documentProcessor.extractTextOnly(documentId, options?.overwrite)
+      if (!result.success || !result.extractedText?.trim()) throw new Error('Text extraction failed')
+      extractedText = result.extractedText
       completedOperations.push('text_extraction')
-      currentProcessing.progress = 40
     }
 
-    // 2. Structure Parsing
-    let documentContent = (document.content as any) || { sections: [], tables: [], images: [] }
-    if (parseStructure && (!documentContent.sections?.length || options?.overwrite)) {
-      console.log('📋 Starting structure parsing...')
-
-      try {
-        // Import document processor for structure parsing
-        const { documentProcessor } = await import("@/lib/ai/document-processor")
-
-        // Parse document structure (basic operation)
-        const structureResult = await documentProcessor.parseStructureOnly(documentId, extractedText ?? undefined)
-
-        if (structureResult.success && structureResult.structure) {
-          documentContent = {
-            sections: structureResult.structure.sections || [],
-            tables: structureResult.structure.tables || [],
-            images: structureResult.structure.images || []
-          }
-          completedOperations.push('structure_parsing')
-          currentProcessing.progress = 70
-
-          console.log('✅ Structure parsing completed:', {
-            sections: documentContent.sections.length,
-            tables: documentContent.tables.length,
-            images: documentContent.images.length
-          })
-        } else {
-          throw new Error(structureResult.error || 'Structure parsing failed')
-        }
-      } catch (structureError) {
-        console.error('❌ Structure parsing error:', structureError)
-        throw structureError
-      }
-    } else if (documentContent.sections?.length) {
+    const existingContent = jsonObject(document.content)
+    let structure: Record<string, unknown> | undefined
+    if (parseStructure && (!Array.isArray(existingContent.sections) || !existingContent.sections.length || options?.overwrite)) {
+      const { documentProcessor } = await import('@/lib/ai/document-processor')
+      const result = await documentProcessor.parseStructureOnly(documentId, extractedText ?? undefined)
+      if (!result.success || !result.structure) throw new Error('Structure parsing failed')
+      structure = result.structure
       completedOperations.push('structure_parsing')
-      currentProcessing.progress = 70
     }
 
-    // 3. Field Updates
-    const documentUpdates: any = {}
-    if (updateFields) {
-      console.log('📝 Updating document fields...')
-
-      if (updateFields.name !== undefined) documentUpdates.name = updateFields.name
-      if (updateFields.tags !== undefined) documentUpdates.tags = updateFields.tags
-      if (updateFields.setAsideType !== undefined || updateFields.naicsCodes !== undefined) {
-        const analysis = jsonObject((await prisma.document.findUnique({ where: { id: documentId }, select: { analysis: true } }))?.analysis);
-        documentUpdates.analysis = { ...analysis, metadata: { ...jsonObject(analysis.metadata), ...(updateFields.setAsideType !== undefined && { setAsideType: updateFields.setAsideType }), ...(updateFields.naicsCodes !== undefined && { naicsCodes: updateFields.naicsCodes }) } };
+    const { setAsideType, naicsCodes, ...fields } = updateFields ?? {}
+    if (Object.keys(updateFields ?? {}).length) completedOperations.push('field_updates')
+    const finalUpdatedDocument = await updateProcessingDocument(documentId, organizationId, current => {
+      assertActiveRun(current, runId)
+      if (current.filePath !== document.filePath || current.extractedText !== document.extractedText ||
+          JSON.stringify(current.content) !== JSON.stringify(document.content)) {
+        throw new Error('Document content changed during processing')
       }
-      if (updateFields.description !== undefined) documentUpdates.description = updateFields.description
-      if (updateFields.documentType !== undefined) documentUpdates.documentType = updateFields.documentType
-
-      completedOperations.push('field_updates')
-      currentProcessing.progress = 90
-
-      console.log('✅ Field updates prepared:', Object.keys(documentUpdates))
-    }
-
-    // 4. Complete Processing
-    currentProcessing.currentStatus = 'COMPLETED'
-    currentProcessing.progress = 100
-    currentProcessing.events.push({
-      id: `evt_${Date.now()}_basic_complete`,
-      eventType: 'COMPLETED',
-      status: 'COMPLETED',
-      message: `Basic processing completed: ${completedOperations.join(', ')}`,
-      timestamp: new Date().toISOString(),
-      success: true,
-      metadata: {
-        level: 'basic',
-        operations: completedOperations,
-        duration: `${((Date.now() - startTime) / 1000).toFixed(1)}s`
-      }
-    })
-
-    // Update document with all changes
-    const finalUpdatedDocument = await updateResult( current => {
-      if (current.extractedText !== document.extractedText || JSON.stringify(current.content) !== JSON.stringify(document.content)) throw new Error('Document content changed during processing');
+      const analysis = jsonObject(current.analysis)
       return {
-      ...documentUpdates,
-      ...(documentUpdates.analysis && { analysis: { ...jsonObject(current.analysis), ...documentUpdates.analysis } }),
-      extractedText,
-      content: { ...jsonObject(current.content), ...documentContent },
-      ...(current.extractedText !== extractedText && { embeddings: {} }),
-      processing: processingTransition(current.processing, 'COMPLETED'),
-    }} )
+        ...fields,
+        ...((setAsideType !== undefined || naicsCodes !== undefined) && {
+          analysis: {
+            ...analysis,
+            metadata: {
+              ...jsonObject(analysis.metadata),
+              ...(setAsideType !== undefined && { setAsideType }),
+              ...(naicsCodes !== undefined && { naicsCodes })
+            }
+          }
+        }),
+        ...(structure && { content: { ...existingContent, ...structure } }),
+        ...(current.extractedText !== extractedText && { extractedText, embeddings: {} }),
+        processing: processingTransition(current.processing, 'COMPLETED', null, { currentStep: null })
+      }
+    }, runId)
 
-    const processingDuration = `${((Date.now() - startTime) / 1000).toFixed(1)}s`
-
-    console.log('✅ Basic processing completed successfully:', {
-      documentId,
-      operations: completedOperations,
-      duration: processingDuration
-    })
-
-    // Format response
-    const responseDocument = serializeDocument(finalUpdatedDocument)
-
+    // A response encoding error cannot undo committed processing.
+    claim = undefined
+    completed = true
     return NextResponse.json({
       success: true,
       processing: {
         level: 'basic',
         completed: completedOperations,
-        duration: processingDuration,
+        duration: `${((Date.now() - startTime) / 1000).toFixed(1)}s`,
         timestamp: new Date().toISOString(),
         operations: {
           textExtraction: completedOperations.includes('text_extraction'),
@@ -463,26 +337,29 @@ export async function POST(
           fieldUpdates: completedOperations.includes('field_updates')
         }
       },
-      document: responseDocument
+      document: serializeDocument(finalUpdatedDocument)
     })
-
   } catch (error) {
-    if (error instanceof ProcessingConflictError) return NextResponse.json({ error: error.message }, { status: 409 })
-    console.error('❌ Basic processing error:', error)
-
-    // Update document status to failed
-    try {
-      await updateProcessingState(documentId, current => processingTransition(current, 'FAILED', error instanceof Error ? error.message : 'Basic processing failed'));
-    } catch (updateError) {
-      console.error('❌ Failed to update document status:', updateError)
+    if (error instanceof RequestBodyError) return NextResponse.json({ error: error.message }, { status: error.status })
+    if (error instanceof ProcessingConflictError) return conflict()
+    if (completed) {
+      console.error('Basic processing response failed after completion')
+      return NextResponse.json({ error: 'Processing completed. Refresh to view the document.' }, { status: 500 })
     }
-
-    return NextResponse.json(
-      {
-        error: 'Basic processing failed',
-        details: error instanceof Error ? error.message : 'Unknown error'
-      },
-      { status: 500 }
-    )
+    if (claim) {
+      const { organizationId, runId } = claim
+      try {
+        await updateProcessingDocument(documentId, organizationId, current => {
+          assertActiveRun(current, runId)
+          return { processing: processingTransition(current.processing, 'FAILED', failureMessage, { currentStep: null }) }
+        }, runId)
+      } catch (updateError) {
+        if (updateError instanceof ProcessingConflictError) return conflict()
+        console.error('Basic processing failure could not be recorded')
+        return NextResponse.json({ error: 'Unable to confirm processing status. Refresh the document.' }, { status: 503 })
+      }
+    }
+    console.error(failureMessage)
+    return NextResponse.json({ error: failureMessage }, { status: 500 })
   }
 }

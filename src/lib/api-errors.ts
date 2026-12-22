@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { Prisma } from '@prisma/client'
-import { app } from '@/lib/config/env'
 
 // Standard API error response interface
 export interface ApiErrorResponse {
@@ -77,7 +76,7 @@ export class RateLimitError extends ApiError {
 
 // Error handler function
 export function handleApiError(error: unknown): NextResponse<ApiErrorResponse> {
-  console.error('API Error:', error)
+  console.error('API request failed', error instanceof ApiError ? error.statusCode : error instanceof z.ZodError ? 'validation' : 'internal')
 
   // Handle custom API errors
   if (error instanceof ApiError) {
@@ -173,15 +172,13 @@ export function handleApiError(error: unknown): NextResponse<ApiErrorResponse> {
 
   // Handle generic errors
   if (error instanceof Error) {
-    // Don't expose internal error messages in production
-    const isDevelopment = app.nodeEnv === 'development'
     
     return NextResponse.json(
       {
         success: false,
         error: 'Internal server error',
         code: 'INTERNAL_ERROR',
-        message: isDevelopment ? error.message : 'An unexpected error occurred'
+        message: 'An unexpected error occurred'
       },
       { status: 500 }
     )

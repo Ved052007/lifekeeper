@@ -28,17 +28,25 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const orgId = request.nextUrl.searchParams.get('organizationId') || undefined;
-    const dryRun = request.nextUrl.searchParams.get('dryRun') === 'true';
+    const params = request.nextUrl.searchParams;
+    const orgId = params.get('organizationId')?.trim();
+    if (orgId === '' || params.getAll('organizationId').length > 1 || params.getAll('dryRun').length > 1 ||
+        Array.from(params.keys()).some(key => key !== 'organizationId' && key !== 'dryRun')) {
+      return NextResponse.json({ error: 'Invalid reminder processing parameters' }, { status: 400 });
+    }
+    const flag = params.get('dryRun');
+    if (flag !== null && flag !== 'true' && flag !== 'false') {
+      return NextResponse.json({ error: 'Invalid dryRun value' }, { status: 400 });
+    }
+    const dryRun = flag === 'true';
 
     const result = await processDueReminders({
       organizationId: orgId,
       dryRun,
     });
 
-    return NextResponse.json(result);
-  } catch (error) {
-    console.error('CRON /api/v1/cron/process-reminders error:', error);
+    return NextResponse.json(result, { status: result.success ? 200 : 503 });
+  } catch {
     return NextResponse.json(
       {
         success: false,

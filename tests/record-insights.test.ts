@@ -15,6 +15,15 @@ test('does not treat different currencies, owners, irregular periods or unpaid e
   expect(detectInsights(input, now)).toEqual([]);
 });
 
+test('compares bills in their currency minor units', () => {
+  const input = empty();
+  input.bills.push({ ...bill('old', '2026-10-30', 1), currency: 'kwd' },
+    { ...bill('new', '2026-11-30', 1.001), currency: 'KWD' });
+  expect(detectInsights(input, now)[0]).toMatchObject({ kind: 'increase' });
+  input.bills.forEach(item => { item.currency = 'JPY'; });
+  expect(detectInsights(input, now)).toEqual([]);
+});
+
 test('overlap requires shared asset evidence and excludes a policy with a stated expired date', () => {
   const input = empty();
   input.documents.push(

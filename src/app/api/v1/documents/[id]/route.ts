@@ -4,7 +4,7 @@ import { isInboxDocumentId } from '@/lib/inbox/contracts';
 import { DocumentUpdateSchema } from '@/lib/documents/update-schema';
 import { serializeDocument } from '@/lib/documents/document-response';
 import { DocumentRevisionError, updateDocumentRevisions } from '@/lib/documents/revisions';
-import { normalizeError } from '@/lib/errors/normalize-error';
+import { readBoundedJson, RequestBodyError } from '@/lib/security/request-body';
 import { defaultEmbeddingService } from '@/lib/ai/services/embedding-service';
 import { defaultVectorSearchCache } from '@/lib/ai/services/vector-search-cache';
 import { canAccessDocument } from '@/lib/security/access-policy';
@@ -12,14 +12,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { prisma } from '@/lib/prisma';
 import { supabaseAdmin } from '@/lib/supabase';
-import {
-  UnifiedUpdateSchema,
-  AddPermissionSchema,
-  CreateShareSchema,
-  UpdateStatusSchema,
-  AddEntitiesSchema
-} from '@/lib/validation/document-sections';
-import { randomBytes, randomUUID } from 'crypto';
+import { AddEntitiesSchema } from '@/lib/validation/document-sections';
+import { randomUUID } from 'crypto';
 import { workspaceObjectKey } from '@/lib/storage/object-key';
 import { removeWorkspaceLocalUpload } from '@/lib/local-storage';
 import { crudAuditLogger } from '@/lib/audit/crud-audit-logger';
@@ -93,7 +87,7 @@ export async function GET(
     }
 
     const user = await prisma.user.findUnique({
-      where: { clerkId: userId, deletedAt: null },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: { organizationId: true }
     });
 
@@ -107,7 +101,6 @@ export async function GET(
     const { id: documentId } = await params;
 
     // Find the document
-    console.log('🔍 GET /api/v1/documents/[id] - Finding document:', documentId)
     const document = await prisma.document.findFirst({
       where: {
         id: documentId,
@@ -157,30 +150,7 @@ export async function GET(
       );
     }
 
-    console.log('🔍 Document found with consolidated JSON structure:', {
-      id: document.id,
-      name: document.name,
-      hasContent: !!document.content,
-      hasEntities: !!document.entities,
-      hasSharing: !!document.sharing,
-      hasProcessing: !!document.processing,
-      hasAnalysis: !!document.analysis,
-      hasEmbeddings: !!document.embeddings,
-      contentSections: ((document.content as any)?.sections || []).length,
-      entitiesCount: ((document.entities as any)?.entities || []).length
-    })
-
     const formattedDocument = serializeDocument(document);
-
-    console.log('📤 Sending consolidated document structure:', {
-      id: formattedDocument.id,
-      name: formattedDocument.name,
-      status: formattedDocument.status,
-      sectionsCount: Array.isArray(formattedDocument.content?.sections) ? formattedDocument.content.sections.length : 0,
-      entitiesCount: Array.isArray(formattedDocument.entities?.entities) ? formattedDocument.entities.entities.length : 0,
-      hasSharing: !!formattedDocument.sharing,
-      hasAnalysis: !!formattedDocument.analysis
-    })
 
     // Log document access for audit trail
     try {
@@ -205,16 +175,15 @@ export async function GET(
           hasAnalysis: !!formattedDocument.analysis
         }
       );
-    } catch (auditError) {
-      console.error('Failed to create document access audit log:', auditError);
+    } catch {
+      console.error('Document access audit write failed');
       // Don't fail the request
     }
 
-    return NextResponse.json(formattedDocument);
+    return NextResponse.json(formattedDocument, { headers: { 'Cache-Control': 'private, no-store' } });
 
-  } catch (caughtError) {
-    const error = normalizeError(caughtError);
-    console.error('Error fetching document:', error);
+  } catch {
+    console.error('Document lookup failed');
     return NextResponse.json(
       { error: 'Failed to fetch document' },
       { status: 500 }
@@ -295,7 +264,7 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
  *     summary: Unified document update endpoint
  *     description: |
  *       Update any section of a document through a unified API. This endpoint replaces multiple separate endpoints
- *       for entities, permissions, sharing, processing, analysis, etc. Use query parameters to specify the section
+ *       for entities, permissions, sharing, analysis, etc. Use query parameters to specify the section
  *       and action to perform.
  *     tags: [Documents]
  *     security:
@@ -312,22 +281,20 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
  *         required: false
  *         schema:
  *           type: string
- *           enum: [content, entities, sharing, processing, analysis, embeddings, revisions]
+ *           enum: [content, entities, sharing, analysis, revisions]
  *         description: |
  *           Document section to update. If not provided, performs legacy field updates.
  *           - content: Document sections, tables, images
  *           - entities: Extracted entities
  *           - sharing: Permissions, shares, comments
- *           - processing: Status and events
  *           - analysis: Contract and compliance analysis
- *           - embeddings: Vector embeddings
  *           - revisions: Version history
  *       - in: query
  *         name: action
  *         required: false
  *         schema:
  *           type: string
- *           enum: [replace, add, update, remove, add_permission, remove_permission, create_share, update_share, delete_share, update_status, add_event]
+ *           enum: [replace, add, update, remove, add_permission, remove_permission, create_share, update_share, delete_share]
  *         description: |
  *           Specific action to perform on the section.
  *           - replace: Replace entire section
@@ -339,8 +306,6 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
  *           - create_share: Create share link
  *           - update_share: Update share settings
  *           - delete_share: Delete share link
- *           - update_status: Update processing status
- *           - add_event: Add processing event
  *     requestBody:
  *       required: true
  *       content:
@@ -366,10 +331,10 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
  *                 properties:
  *                   section:
  *                     type: string
- *                     enum: [content, entities, sharing, processing, analysis, embeddings, revisions]
+ *                     enum: [content, entities, sharing, analysis, revisions]
  *                   action:
  *                     type: string
- *                     enum: [replace, add, update, remove, add_permission, remove_permission, create_share, update_share, delete_share, update_status, add_event]
+ *                     enum: [replace, add, update, remove, add_permission, remove_permission, create_share, update_share, delete_share]
  *                   data:
  *                     type: object
  *                     description: Section-specific data based on section type
@@ -509,16 +474,6 @@ export async function PUT(request: NextRequest, context: { params: Promise<{ id:
  *       500:
  *         description: Internal server error
  */
-// Helper functions for unified API
-function generateShareToken(): string {
-  return randomBytes(32).toString('hex')
-}
-
-function generateShareUrl(token: string): string {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
-  return `${baseUrl}/shared/${token}`
-}
-
 type ArchiveSource = {
   workflowStatus: WorkflowStatus;
   sharing: Prisma.JsonValue;
@@ -575,22 +530,17 @@ export async function PATCH(
     }
 
     const { id: documentId } = await params
-    const body = await request.json()
+    const body = await readBoundedJson(request, 4 * 1024 * 1024)
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ success: false, error: 'Invalid document update' }, { status: 400 })
+    }
     const url = new URL(request.url)
     const section = url.searchParams.get('section')
     const action = url.searchParams.get('action')
 
-    console.log('🔧 PATCH /api/v1/documents/[id] - Unified update:', {
-      documentId,
-      section,
-      action,
-      fields: Object.keys(body),
-      hasSection: !!section
-    })
-
     // Get user info
     const user = await prisma.user.findUnique({
-      where: { clerkId: userId, deletedAt: null },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: { id: true, organizationId: true, role: true }
     })
 
@@ -629,7 +579,7 @@ export async function PATCH(
       )
     }
 
-    const isRestoreRequest = !section && body && body.restore === true && existingDocument.workflowStatus === 'ARCHIVED';
+    const isRestoreRequest = !section && 'restore' in body && body.restore === true && existingDocument.workflowStatus === 'ARCHIVED';
     const accessDoc = isRestoreRequest ? { ...existingDocument, deletedAt: null } : existingDocument;
 
     // Verify user has access to the document's organization
@@ -642,6 +592,20 @@ export async function PATCH(
 
     if (section === 'sharing' && ['ARCHIVED', 'REJECTED'].includes(existingDocument.workflowStatus)) {
       return NextResponse.json({ error: 'Restore the document before sharing it.' }, { status: 409 });
+    }
+
+    // Capture generations, job state and evidence come from workers and reviewed extraction.
+    const input = jsonObject(body);
+    const data = jsonObject(input.data ?? body);
+    const legacy = jsonObject(input.aiData);
+    const contentInputs = [input.content, legacy.content, ...(section === 'content' ? [data] : [])];
+    const analysisInputs = [input.analysis, legacy.analysis, ...(section === 'analysis' ? [data] : [])];
+    if (section === 'processing' || section === 'embeddings' ||
+        'processing' in input || 'embeddings' in input ||
+        contentInputs.some(value => 'capture' in jsonObject(value)) ||
+        analysisInputs.some(value => 'intelligence' in jsonObject(value) || 'intelligenceReview' in jsonObject(value)) ||
+        (jsonObject(existingDocument.content).capture && contentInputs.some(value => 'extractedText' in jsonObject(value)))) {
+      return NextResponse.json({ success: false, error: 'Use document review or reprocess the file to change extraction data.' }, { status: 400 });
     }
 
     // Check if this is a section-based update (unified API)
@@ -672,7 +636,7 @@ export async function PATCH(
       return NextResponse.json({ error: 'Use restore to leave the archive.' }, { status: 409 });
     }
     if (updates.folderId !== undefined && updates.folderId !== null) {
-      const folder = await prisma.folder.findFirst({ where: { id: updates.folderId, organizationId: user.organizationId } });
+      const folder = await prisma.folder.findFirst({ where: { id: updates.folderId, organizationId: user.organizationId, deletedAt: null } });
       if (!folder) return NextResponse.json({ success: false, error: 'Target folder not found' }, { status: 404 });
     }
     const updateData: Prisma.DocumentUpdateInput = {
@@ -680,7 +644,7 @@ export async function PATCH(
       ...(updates.tags !== undefined && { tags: updates.tags }),
       ...(updates.documentType !== undefined && { documentType: updates.documentType as any }),
       ...(updates.description !== undefined && { description: updates.description }),
-      ...(updates.workflowStatus !== undefined && { workflowStatus: updates.workflowStatus as any }),
+      ...(updates.workflowStatus !== undefined && { workflowStatus: updates.workflowStatus }),
       ...((updates.workflowStatus === 'REJECTED' || existingDocument.workflowStatus === 'REJECTED') && {
         sharing: jsonInput({ ...jsonObject(existingDocument.sharing), share: null }),
       }),
@@ -705,11 +669,11 @@ export async function PATCH(
       const previousEntities = Array.isArray(previous.entities) ? previous.entities : [];
       updateData.entities = jsonInput({
         ...previous,
-        entities: supplied.map((entity, index) => ({
+        entities: supplied.map(entity => ({
           ...jsonObject(previousEntities.find((previous: any) => previous.id === entity.id)), ...entity,
           id: entity.id || jsonObject(previousEntities.find((previous: any) => previous.id === entity.id)).id || randomUUID(),
           text: entity.text ?? entity.value ?? '',
-          confidence: entity.confidence ?? 1,
+          confidence: entity.confidence ?? null,
           startOffset: entity.startOffset ?? 0,
           endOffset: entity.endOffset ?? 0,
           context: entity.context ?? null,
@@ -758,16 +722,6 @@ export async function PATCH(
 
     const transformedDocument = serializeDocument(completeDocument);
 
-    console.log('✅ PATCH completed successfully:', {
-      documentId,
-      updatedFields: Object.keys(updateData),
-      finalDocument: {
-        tags: transformedDocument.tags
-      },
-      contentKeywords: transformedDocument.aiData?.content?.keywords,
-      directContentKeywords: (completeDocument.content as any)?.keywords
-    })
-
     // Log document update for audit trail
     try {
       await crudAuditLogger.logDocumentOperation(
@@ -788,8 +742,8 @@ export async function PATCH(
           isConfidential: transformedDocument.securityClassification !== 'PUBLIC'
         }
       );
-    } catch (auditError) {
-      console.error('Failed to create document update audit log:', auditError);
+    } catch {
+      console.error('Document update audit write failed');
       // Don't fail the request
     }
 
@@ -802,17 +756,12 @@ export async function PATCH(
     if ((caughtError as { code?: string } | null)?.code === 'P2025') {
       return NextResponse.json({ error: 'Document changed. Refresh and retry.' }, { status: 409 });
     }
-    const error = normalizeError(caughtError);
-    console.error('❌ PATCH error:', error)
-    console.error('❌ PATCH error details:', {
-      name: error?.name,
-      message: error?.message,
-      stack: error?.stack?.split('\n').slice(0, 5).join('\n') // First 5 lines of stack
-    })
-
-    const errorMessage = error?.message || 'Failed to update document'
+    if (caughtError instanceof RequestBodyError) {
+      return NextResponse.json({ success: false, error: caughtError.message }, { status: caughtError.status })
+    }
+    console.error('Document update failed')
     return NextResponse.json(
-      { success: false, error: errorMessage },
+      { success: false, error: 'Failed to update document' },
       { status: 500 }
     )
   }
@@ -834,7 +783,6 @@ async function handleSectionUpdate({
   user: { id: string; organizationId: string }
   existingDocument: any
 }) {
-  console.log(`🔧 Unified API - Section: ${section}, Action: ${action}`)
 
   // Permission checks based on section
   const hasPermission = await checkSectionPermission(section, action, user, existingDocument)
@@ -845,44 +793,33 @@ async function handleSectionUpdate({
     )
   }
 
-  let updateResult: any = null
   let message = ''
   const timestamp = new Date().toISOString()
 
   try {
     switch (section) {
       case 'entities':
-        updateResult = await updateEntitiesSection(documentId, body, action)
+        await updateEntitiesSection(documentId, body, action, existingDocument.updatedAt)
         message = `Entities ${action || 'updated'} successfully`
         break
 
       case 'sharing':
-        updateResult = await updateSharingSection(documentId, body, action, user)
+        await updateSharingSection(documentId, body, action, user)
         message = `Sharing ${action || 'updated'} successfully`
         break
 
-      case 'processing':
-        updateResult = await updateProcessingSection(documentId, body, action)
-        message = `Processing ${action || 'updated'} successfully`
-        break
-
       case 'content':
-        updateResult = await updateContentSection(documentId, body, action)
+        await updateContentSection(documentId, body, action, existingDocument.updatedAt)
         message = `Content ${action || 'updated'} successfully`
         break
 
       case 'analysis':
-        updateResult = await updateAnalysisSection(documentId, body, action)
+        await updateAnalysisSection(documentId, body, action, existingDocument.updatedAt)
         message = `Analysis ${action || 'updated'} successfully`
         break
 
-      case 'embeddings':
-        updateResult = await updateEmbeddingsSection(documentId, body, action)
-        message = `Embeddings ${action || 'updated'} successfully`
-        break
-
       case 'revisions':
-        updateResult = await updateDocumentRevisions(documentId, user.organizationId, action, body)
+        await updateDocumentRevisions(documentId, user.organizationId, action, body)
         message = `Revisions ${action || 'updated'} successfully`
         break
 
@@ -911,16 +848,15 @@ async function handleSectionUpdate({
     if (caughtError instanceof DocumentRevisionError) {
       return NextResponse.json({ success: false, error: caughtError.message }, { status: caughtError.status });
     }
+    if ((caughtError as { code?: string } | null)?.code === 'P2025') {
+      return NextResponse.json({ success: false, error: 'Document changed. Refresh and retry.' }, { status: 409 });
+    }
     if (section === 'revisions' && (caughtError as { code?: string } | null)?.code === 'P2034') {
       return NextResponse.json({ success: false, error: 'Document revisions changed. Retry the update.' }, { status: 409 });
     }
-    const error = normalizeError(caughtError);
-    console.error(`❌ Section update error (${section}):`, error)
+    console.error('Document section update failed')
     return NextResponse.json(
-      {
-        success: false,
-        error: `Failed to update ${section}: ${error instanceof Error ? error.message : 'Unknown error'}`
-      },
+      { success: false, error: 'Failed to update document section' },
       { status: 500 }
     )
   }
@@ -940,7 +876,7 @@ async function checkSectionPermission(
 }
 
 // Section update implementations
-async function updateEntitiesSection(documentId: string, body: any, action: string | null) {
+async function updateEntitiesSection(documentId: string, body: any, action: string | null, updatedAt: Date) {
   const validation = AddEntitiesSchema.safeParse({
     section: 'entities',
     action: action || 'replace',
@@ -966,7 +902,7 @@ async function updateEntitiesSection(documentId: string, body: any, action: stri
   }
 
   await prisma.document.update({
-    where: { id: documentId },
+    where: { id: documentId, updatedAt, deletedAt: null },
     data: {
       entities: updatedEntities,
       updatedAt: new Date()
@@ -1034,59 +970,7 @@ async function updateSharingSection(documentId: string, body: any, action: strin
   return currentSharing
 }
 
-async function updateProcessingSection(documentId: string, body: any, action: string | null) {
-  const existingDocument = await prisma.document.findUnique({
-    where: { id: documentId },
-    select: { processing: true }
-  })
-
-  const currentProcessing = (existingDocument?.processing as any) || {
-    currentStatus: 'PENDING',
-    progress: 0,
-    events: []
-  }
-
-  switch (action) {
-    case 'update_status':
-      const statusData = body.data || body
-      currentProcessing.currentStatus = statusData.currentStatus
-      if (statusData.progress !== undefined) {
-        currentProcessing.progress = statusData.progress
-      }
-      if (statusData.events) {
-        currentProcessing.events.push(...statusData.events)
-      }
-      break
-
-    case 'add_event':
-      const eventData = body.data?.event || body.event
-      if (!eventData) throw new Error('Event data required')
-
-      const newEvent = {
-        id: `evt_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-        ...eventData,
-        timestamp: eventData.timestamp || new Date().toISOString()
-      }
-      currentProcessing.events.push(newEvent)
-      break
-
-    default:
-      // Replace entire processing section
-      Object.assign(currentProcessing, body.data || body)
-  }
-
-  await prisma.document.update({
-    where: { id: documentId },
-    data: {
-      processing: currentProcessing,
-      updatedAt: new Date()
-    }
-  })
-
-  return currentProcessing
-}
-
-async function updateContentSection(documentId: string, body: any, action: string | null) {
+async function updateContentSection(documentId: string, body: any, action: string | null, updatedAt: Date) {
   const existingDocument = await prisma.document.findUnique({
     where: { id: documentId },
     select: { content: true }
@@ -1109,7 +993,7 @@ async function updateContentSection(documentId: string, body: any, action: strin
   }
 
   await prisma.document.update({
-    where: { id: documentId },
+    where: { id: documentId, updatedAt, deletedAt: null },
     data: {
       content: currentContent,
       updatedAt: new Date()
@@ -1119,7 +1003,7 @@ async function updateContentSection(documentId: string, body: any, action: strin
   return currentContent
 }
 
-async function updateAnalysisSection(documentId: string, body: any, action: string | null) {
+async function updateAnalysisSection(documentId: string, body: any, action: string | null, updatedAt: Date) {
   const existingDocument = await prisma.document.findUnique({
     where: { id: documentId },
     select: { analysis: true }
@@ -1134,7 +1018,7 @@ async function updateAnalysisSection(documentId: string, body: any, action: stri
   Object.assign(currentAnalysis, body.data || body)
 
   await prisma.document.update({
-    where: { id: documentId },
+    where: { id: documentId, updatedAt, deletedAt: null },
     data: {
       analysis: currentAnalysis,
       updatedAt: new Date()
@@ -1142,32 +1026,6 @@ async function updateAnalysisSection(documentId: string, body: any, action: stri
   })
 
   return currentAnalysis
-}
-
-async function updateEmbeddingsSection(documentId: string, body: any, action: string | null) {
-  const existingDocument = await prisma.document.findUnique({
-    where: { id: documentId },
-    select: { embeddings: true }
-  })
-
-  const currentEmbeddings = (existingDocument?.embeddings as any) || { vectors: [] }
-
-  if (action === 'add') {
-    const addData = body.data || body
-    if (addData.vectors) currentEmbeddings.vectors.push(...addData.vectors)
-  } else {
-    Object.assign(currentEmbeddings, body.data || body)
-  }
-
-  await prisma.document.update({
-    where: { id: documentId },
-    data: {
-      embeddings: currentEmbeddings,
-      updatedAt: new Date()
-    }
-  })
-
-  return currentEmbeddings
 }
 
 // Helper to fetch complete document for response
@@ -1238,7 +1096,7 @@ export async function DELETE(
 
     // Get user info
     const user = await prisma.user.findUnique({
-      where: { clerkId: userId, deletedAt: null },
+      where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: { id: true, organizationId: true, role: true }
     });
 
@@ -1308,10 +1166,9 @@ export async function DELETE(
     if (hasStoredVectors || isPineconeConfigured || process.env.ENABLE_PGVECTOR_FALLBACK === 'true') {
       try {
         await defaultEmbeddingService.deleteDocumentEmbeddings(documentId, document.organizationId);
-      } catch (caughtError) {
-        const error = normalizeError(caughtError);
+      } catch {
         // Keep the tombstone so all retrieval paths reject stale vector content. Retryable cleanup.
-        console.error('Document vector cleanup failed', error);
+        console.error('Document vector cleanup failed');
         return NextResponse.json({ error: 'Document access revoked; cleanup failed. Please retry deletion.' }, { status: 503 });
       }
     }
@@ -1350,8 +1207,8 @@ export async function DELETE(
           storageDeleted
         }
       );
-    } catch (auditError) {
-      console.error('Failed to create document deletion audit log:', auditError);
+    } catch {
+      console.error('Document deletion audit write failed');
       // Don't fail the deletion
     }
 
@@ -1360,7 +1217,6 @@ export async function DELETE(
       where: { id: documentId }
     });
 
-    console.log(`✅ Successfully deleted document from database: ${documentId}`);
 
     return NextResponse.json({
       success: true,
@@ -1372,11 +1228,10 @@ export async function DELETE(
     });
 
   } catch (caughtError) {
-    const error = normalizeError(caughtError);
-    console.error(`❌ Document deletion error:`, error);
+    console.error('Document deletion failed');
 
     // Check if it's a Prisma "record not found" error
-    if ('code' in error && error.code === 'P2025') {
+    if ((caughtError as { code?: string } | null)?.code === 'P2025') {
       return NextResponse.json(
         { error: 'Document not found' },
         { status: 404 }
@@ -1385,8 +1240,7 @@ export async function DELETE(
 
     return NextResponse.json(
       {
-        error: 'Failed to delete document',
-        details: error instanceof Error ? error.message : 'Unknown error'
+        error: 'Failed to delete document'
       },
       { status: 500 }
     );

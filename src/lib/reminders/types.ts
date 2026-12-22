@@ -90,22 +90,22 @@ export type RecurrenceRule = z.infer<typeof RecurrenceRuleEnum>;
 // =============================================================================
 export const NotificationChannelsSchema = z.object({
   inApp: z.boolean().default(true),
-  email: z.boolean().default(true),
+  email: z.boolean().default(false),
   push: z.boolean().default(false),
   sms: z.boolean().default(false),
 });
 export type NotificationChannels = z.infer<typeof NotificationChannelsSchema>;
 
 export const NotificationPreferencesSchema = z.object({
-  inApp: z.boolean().default(true),
-  email: z.boolean().default(true),
-  push: z.boolean().default(false),
-  sms: z.boolean().default(false),
-  defaultLeadDays: z.coerce.number().int().min(0).max(365).default(7),
-  digestTime: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM format').default('09:00'),
-  notifyOnOverdue: z.boolean().default(true),
-  dailySummaryEmail: z.boolean().default(false),
-});
+  inApp: z.boolean(),
+  email: z.boolean(),
+  push: z.boolean(),
+  sms: z.boolean(),
+  defaultLeadDays: z.number().int().min(0).max(365),
+  digestTime: z.string().trim().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Must be HH:MM format'),
+  notifyOnOverdue: z.boolean(),
+  dailySummaryEmail: z.boolean(),
+}).strict();
 export type NotificationPreferences = z.infer<typeof NotificationPreferencesSchema>;
 
 // =============================================================================
@@ -134,7 +134,7 @@ export interface AIReminderSuggestion {
   dueDate: string; // ISO date string
   reminderLeadDays: number;
   priority: ReminderPriorityValue;
-  confidence: number; // 0.0 - 1.0
+  deadlineKind?: 'due_date' | 'renewal_date' | 'expiration_date';
   reason: string;
   sourceType: 'SUBSCRIPTION' | 'BILL' | 'WARRANTY' | 'ASSET' | 'DOCUMENT';
   sourceId: string;
@@ -153,23 +153,41 @@ const optionalTrimmedString = z
   .nullable()
   .optional();
 
+// Reject coercions such as null -> 1970 and February 30 -> March 2.
+const reminderDateInput = z.union([z.date(), z.iso.date(), z.iso.datetime({ offset: true })])
+  .transform(value => new Date(value));
+
+// The same reminder can be edited from Reminders or Personal Records.
+export function nextReminderVersion(previous: Date) {
+  return new Date(Math.max(Date.now(), previous.getTime() + 1));
+}
+
+const reservedMetadata = new Set([
+  'scheduleRevision', 'deadlineKind', 'sourceType', 'sourceId', 'approvedAt',
+  'idempotencyKeys', 'deliveryHistory', 'lastNotifiedAt', 'previousReminderId',
+  'snoozedUntil', 'snoozedAt', 'snoozeReason', 'suggestionKey', 'dismissedSuggestionKeys',
+  'aiSuggested', 'aiSuggestionReason', 'reminderCategory', 'recurrenceRule',
+]);
+const customMetadata = z.record(z.string(), z.unknown())
+  .refine(value => !Object.keys(value).some(key => reservedMetadata.has(key)), 'Reserved reminder metadata');
+
 export const CreateReminderInputSchema = z.object({
   title: z.string().trim().min(1, 'Title is required').max(200),
   description: optionalTrimmedString,
   category: ReminderCategoryEnum.default('CUSTOM'),
-  dueDate: z.coerce.date(),
+  dueDate: reminderDateInput,
   reminderLeadDays: z.coerce.number().int().min(0).max(365).default(7),
-  reminderDate: z.coerce.date().optional(),
+  reminderDate: reminderDateInput.optional(),
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).default('MEDIUM'),
   isRecurring: z.boolean().default(false),
   recurrenceRule: RecurrenceRuleEnum.default('NONE'),
-  channels: NotificationChannelsSchema.default({ inApp: true, email: true, push: false, sms: false }),
+  channels: NotificationChannelsSchema.default({ inApp: true, email: false, push: false, sms: false }),
   documentId: optionalTrimmedString,
   assetId: optionalTrimmedString,
   subscriptionId: optionalTrimmedString,
   billId: optionalTrimmedString,
   warrantyId: optionalTrimmedString,
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: customMetadata.optional(),
 });
 export type CreateReminderInput = z.infer<typeof CreateReminderInputSchema>;
 
@@ -177,9 +195,9 @@ export const UpdateReminderInputSchema = z.object({
   title: z.string().trim().min(1).max(200).optional(),
   description: optionalTrimmedString,
   category: ReminderCategoryEnum.optional(),
-  dueDate: z.coerce.date().optional(),
+  dueDate: reminderDateInput.optional(),
   reminderLeadDays: z.coerce.number().int().min(0).max(365).optional(),
-  reminderDate: z.coerce.date().optional(),
+  reminderDate: reminderDateInput.optional(),
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
   status: z.enum(['UPCOMING', 'DUE_SOON', 'OVERDUE', 'COMPLETED', 'DISMISSED']).optional(),
   isRecurring: z.boolean().optional(),
@@ -195,23 +213,24 @@ export const UpdateReminderInputSchema = z.object({
   subscriptionId: optionalTrimmedString,
   billId: optionalTrimmedString,
   warrantyId: optionalTrimmedString,
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: customMetadata.optional(),
 });
 export type UpdateReminderInput = z.infer<typeof UpdateReminderInputSchema>;
 
 export const SnoozeReminderInputSchema = z.object({
   durationHours: z.coerce.number().min(1).max(720).optional(),
   days: z.coerce.number().min(1).max(365).optional(),
-  snoozeUntil: z.coerce.date().optional(),
+  snoozeUntil: reminderDateInput.refine(date => date.getTime() > Date.now(), "Choose a future date").optional(),
   reason: optionalTrimmedString,
-});
+}).strict().refine(input => [input.days, input.durationHours, input.snoozeUntil].filter(v => v !== undefined).length === 1,
+  "Choose one snooze interval or a future date");
 export type SnoozeReminderInput = z.infer<typeof SnoozeReminderInputSchema>;
 
 export const ApproveSuggestionInputSchema = z.object({
   suggestionId: z.string().trim().min(1),
   title: z.string().trim().min(1).max(200).optional(),
   category: ReminderCategoryEnum.optional(),
-  dueDate: z.coerce.date().optional(),
+  dueDate: reminderDateInput.optional(),
   reminderLeadDays: z.coerce.number().int().min(0).max(365).optional(),
   priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']).optional(),
   channels: NotificationChannelsSchema.optional(),
@@ -228,8 +247,14 @@ export const ListRemindersQuerySchema = z.object({
   search: z.string().trim().optional(),
   sortBy: z.enum(['dueDate', 'createdAt', 'priority', 'title']).default('dueDate'),
   sortOrder: z.enum(['asc', 'desc']).default('asc'),
-  from: z.coerce.date().optional(),
-  to: z.coerce.date().optional(),
+  from: reminderDateInput.optional(),
+  // A calendar end includes the full printed day. An explicit instant stays exact.
+  to: z.union([
+    z.iso.date().transform(day => new Date(day + 'T23:59:59.999Z')),
+    reminderDateInput,
+  ]).optional(),
+}).refine(range => !range.from || !range.to || range.from <= range.to, {
+  path: ['to'], message: 'End date must be on or after the start date',
 });
 export type ListRemindersQuery = z.infer<typeof ListRemindersQuerySchema>;
 

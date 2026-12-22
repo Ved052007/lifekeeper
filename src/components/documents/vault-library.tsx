@@ -600,7 +600,7 @@ export function VaultLibrary({ initialFolderId = null }: VaultLibraryProps) {
                 <Upload aria-hidden="true" /> Upload document
               </Button>
             </div>
-            <Image src="/images/evolution/archive-documents.webp" width={750} height={500} unoptimized
+            <Image src="/images/evolution/archive-documents.webp" loading="eager" width={750} height={500} unoptimized
               alt="A sample policy, an itemized receipt and a warranty booklet."
               className="block h-auto w-full self-stretch bg-[#f4f0e8] object-cover" />
           </section>

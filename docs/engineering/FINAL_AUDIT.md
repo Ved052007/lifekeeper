@@ -1,5 +1,32 @@
 # Lifekeeper final audit
 
+## Checkpoint 9 • Independent release decision
+
+**NO-GO for production.** The local audit supports further isolated acceptance. Hosted identity, storage, AI providers, notification receipt, CI and recovery have no release evidence. No deployment, push, live database operation or paid API call took place.
+
+Compared main at ca41deb with the entire working tree. All 139 unstaged and 37 untracked inputs were preserved. The review included new files, service and route contracts, the lexical index migration, dependency overrides, CI, the isolated build and [15 journeys](VERIFICATION.md). The older audit below is archival.
+
+| Phase | Result and remaining limits |
+|---|---|
+| 0 | Baseline and manifest reconciled. No staged changes. |
+| 1 | Currency partitions, recurring eligibility and independent reminders retained. Corrected timed labels, rescheduling and edited alert channels. Legacy Float precision and midnight ambiguity remain. |
+| 2 | Scoped lexical, exact, structured and optional dense paths with source rechecks. Current questions exclude clearly inactive numbered policies in the parsed prefix. Ambiguous terms still require review. |
+| 3 | Actor-bound confirmations, revision checks and bounded reads. Commits remain outside cancellation races. Live interruption and provider billing unverified. |
+| 4 | Replayed migrations, stale edits and concurrent delivery. Index creation takes ShareLock. Require drift review, backup, rehearsal and write window. |
+| 5 | Scoped processing and terminal notices. Failed partial vector indexing preserves previous references. Cleanup targets submitted IDs only. Uncertain commits and failed cleanup require external reconciliation. |
+| 6 | Guarded membership before profile reads, rejected non-preference updates and removed sensitive logs on changed paths. npm audit found 0 critical, 0 high, 18 moderate and 3 low. Wider retention and privacy checks remain. |
+| 7 | At 2,000 rows median candidate SQL fell from 35.33 to 2.12 ms and 30.79 to 14.94 ms. One native long-text search took 615.14 ms. No hosted latency claim. |
+| 8 | Local keyboard, onboarding, upload, light and dark review, citations and recovery evidence. Physical devices and assistive technology acceptance remain open. |
+| 9 | Reused account and date logic, removed stale membership caching and duplicate profile write branches. Lint debt remains. |
+| 10 | Local health, request IDs, environment validation and restore checks. Remote CI, alerts, cost limits and recovery objectives remain unverified. |
+| 11 | See the [journey matrix and failures](VERIFICATION.md). Synthetic evidence cannot establish external delivery. |
+| 12 | Independent review and release decision recorded. Release approval withheld. |
+
+Next use a separately authorized staging project for the [deployment checklist](../DEPLOYMENT.md). Prioritize revocation and private storage, external vector purge and retry reconciliation, then delivery, provider quality and cost, load, rollback and recovery. Repeat the [issue review](ISSUES.md) before release.
+
+
+## Archived audit
+
 The independent review started from Loop 15 commit `ee728c7`. The local release candidate passes the standard project gates. **Production readiness is BLOCKED** pending a hosted staging run and disposition of the remaining high-severity dependency findings. All application and database checks in this audit used synthetic data.
 
 ## Verified functionality
@@ -24,9 +51,9 @@ The independent review started from Loop 15 commit `ee728c7`. The local release 
 
 ## Design and performance
 
-The archive design shares typography, paper surfaces, status tokens and navigation across the workspace. Review fields expose labels, source clues and consequences. Search restores the caller's focus. The sample checked 320, 390, 768, 1024 and 1440 px. It included the signed-out landing, the populated dashboard, Inbox, Vault review, Records, Action Center and Assistant. Full WCAG conformance remains **UNVERIFIED**. [Design references](DESIGN_DIRECTION.md) · [Baseline landing](baseline/landing-mobile.png) · [Loop 16 landing](loop-16/landing-mobile.png) · [Policy comparison](loop-12/comparison.png)
+The archive design shares typography, paper surfaces, status tokens and navigation across the workspace. Review fields expose labels, source clues and consequences. Search restores the caller's focus. The sample checked 320, 390, 768, 1024 and 1440 px. It included the signed-out landing, the populated dashboard, Inbox, Vault review, Records, Action Center and Assistant. Full WCAG conformance remains **UNVERIFIED**. [Design references](DESIGN_DIRECTION.md) · [Baseline landing](baseline/landing-mobile.png) · [Earlier release landing](loop-16/landing-mobile.png) · [Policy comparison](loop-12/comparison.png)
 
-| Measurement | Loop 15 build | Loop 16 build |
+| Measurement | Earlier baseline build | Earlier release build |
 | --- | ---: | ---: |
 | Records initial JavaScript, gzip bytes | 309,777 | 309,109 |
 | Dashboard initial JavaScript, gzip bytes | 284,173 | 283,576 |
@@ -47,4 +74,4 @@ One warm-up and five measured navigation reads returned 662 bytes each with a me
 | Open | Full-tree TypeScript reported 1,284 diagnostics. The separate legacy source test run had 23 failures in two suites. Required build scope and normal test commands passed. |
 | Blocked | Hosted authentication, private storage and queue delivery require staging evidence. Hosted billing and model checks are needed if those features are enabled. |
 
-The deployment guide covers the release environment, direct and pooled database URLs, private storage, scheduler credentials and the standalone artifact. After configuring an isolated staging environment, validate its migration history, restore a synthetic backup, verify two-account data isolation and exercise the hosted processing path before opening traffic. [Deployment guide](../DEPLOYMENT.md) · [Severity and dispositions](ISSUES.md#loop-16-dispositions) · [Executed checks](VERIFICATION.md#loop-16-independent-final-audit--production-readiness)
+The deployment guide covers the release environment, direct and pooled database URLs, private storage, scheduler credentials and the standalone artifact. After configuring an isolated staging environment, validate its migration history, restore a synthetic backup, verify two-account data isolation and exercise the hosted processing path before opening traffic. [Deployment guide](../DEPLOYMENT.md) · [Severity and dispositions](ISSUES.md#earlier-release-dispositions) · [Executed checks](VERIFICATION.md#earlier-release-independent-final-audit--production-readiness)

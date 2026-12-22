@@ -1,5 +1,6 @@
 const nextJest = require('next/jest');
-const createConfig = nextJest({ dir: './' })({
+// Passing dir loads local Next configuration and dotenv files before setupFiles can isolate tests.
+const createConfig = nextJest()({
   testEnvironment: 'node',
   roots: ['<rootDir>/tests', '<rootDir>/src'],
   testMatch: ['**/*.test.ts', '**/*.test.tsx'],

@@ -1,5 +1,9 @@
 # Lifekeeper Deployment & Operations Guide
 
+**Release blocked at Checkpoint 9.** See the [Phase 12 audit](engineering/FINAL_AUDIT.md). Keep development, acceptance and live projects separate. Use disposable data and mock credentials for local checks. The checked-out localhost and preview configurations can reach live Supabase.
+
+Before release, verify the deployed Clerk membership and revocation lifecycle, private storage and signed URL expiry, tenant-scoped vector cleanup, worker retry and cancellation, receipt of notifications, Stripe reconciliation and restore on a separately authorized staging project. Confirm alert routing and provider budgets. Preserve the previous build and a tested backup. Stop rollout on schema drift, unauthorized access, duplicate delivery or loss of source evidence. Exercise rollback on staging before the maintenance window.
+
 This guide documents environment configuration, PostgreSQL setup, private document storage, AI provider configuration, background workers, and production deployment steps for Lifekeeper.
 
 ---
@@ -42,11 +46,13 @@ Copy `.env.example` to `.env.local` (development) or configure the variables in 
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Server | Distributed caching & multi-instance rate limiting. |
 | `PINECONE_API_KEY`, `PINECONE_INDEX_NAME`, `PINECONE_ENVIRONMENT` | Server | Vector search configuration. The production preflight checks the API key and index name. |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY`, `INTERNAL_API_KEY` | Server / Client | Set the full group when enabling subscription billing and its reconciliation job. Stripe delivers events to `/api/v1/webhooks/stripe`. |
-| `MAX_FILE_UPLOAD_SIZE` | Server | Upload ceiling in bytes (default 25 MB). |
+| `MAX_FILE_UPLOAD_SIZE` | Server | Check each endpoint and proxy limit. The Vault batch picker allows up to 50 MiB per file. |
 
 ---
 
 ## 2. Database Setup (PostgreSQL + Prisma)
+
+**Do not use the existing local or preview database for test runs.** Confirm direct and pooled targets, migration status and drift in an isolated environment first. The 19th migration, `20261222090000_assistant_lexical_index`, adds two indexes on documents. A local PostgreSQL replay held ShareLock and blocked a concurrent update. Schedule an approved write window and test lock and statement timeouts on representative data before deployment. Back up both PostgreSQL and private originals. Restore into an isolated environment, compare document counts, file digests, access, evidence references and search plans, then rehearse reapplication. In case of failure pause rollout and inspect migration status and index validity before retry. The prior application can run with the added indexes retained.
 
 1. Provision a managed PostgreSQL 15+ database (Neon, Supabase Postgres, Cloud SQL, or RDS) with SSL enabled (`?sslmode=require`).
 2. Generate the Prisma client:
@@ -69,7 +75,7 @@ Copy `.env.example` to `.env.local` (development) or configure the variables in 
 ## 3. Private Document Storage Setup
 
 1. Create a **private** bucket named `documents` in Supabase Storage (never enable public read access).
-2. All files are uploaded under strict tenant prefixes (`<organizationId>/...`) via server-side authenticated routes (`/api/v1/documents/upload`, `/api/v1/storage/upload`).
+2. All files are uploaded under strict tenant prefixes (`<organizationId>/...`) via the authenticated Vault route (`/api/v1/documents/upload`). The legacy upload route is retired.
 3. Downloads are streamed exclusively through authenticated, tenant-verified API handlers (`/api/v1/documents/[id]/download`) with `Cache-Control: private, no-store` and safe `Content-Disposition` headers.
 4. Set `SUPABASE_SERVICE_ROLE_KEY` in the server environment only. New production uploads require private storage. The development fallback lives in `src/lib/local-storage.ts`.
 
@@ -78,7 +84,7 @@ Copy `.env.example` to `.env.local` (development) or configure the variables in 
 ## 4. AI Provider Configuration
 
 - Set `GEMINI_API_KEY` (or `GOOGLE_GENERATIVE_AI_API_KEY`) on the server.
-- Document intelligence extraction (`src/lib/ai/intelligence/extractor.ts`) and the AI Life Assistant (`src/lib/ai/assistant/orchestrator.ts`) wrap untrusted document content and vault snippets in explicit `<untrusted_document_content>` / `<untrusted_vault_data>` delimiters with prompt-injection resistance instructions.
+- Document extraction sends source text and potentially file bytes to the configured processor. Treat extracted values and document text as untrusted. Confirm processing, data retention and redaction policies before enabling providers.
 - Records are **never** created automatically from AI extraction without explicit user review and approval (`/api/v1/documents/[id]/intelligence/approve` and `/api/v1/documents/[id]/intelligence/convert`).
 - If `GEMINI_API_KEY` is omitted, extraction falls back to deterministic local heuristics and assistant queries return grounded database summaries without LLM synthesis.
 
@@ -113,20 +119,29 @@ Run the project checks from the locked dependencies. CI currently uses Node.js 2
 
 ```bash
 npm ci
+npm run db:generate
 npm run type-check
+npm run type-check:all
 npm run lint
 npm test -- --runInBand --watch=false
 npm run test:regression
 npm run test:migrations
+npm run eval:retrieval
+npm run eval:retrieval -- --challenge
+npm run eval:retrieval -- --holdout
+npm run eval:retrieval -- --blind
+npm run eval:retrieval -- --scale
 npm run build
 ```
 
-Run `npm run check:production-env` with the intended environment injected. It checks required values, Clerk key mode, HTTPS URLs and optional billing and Docling settings. Connectivity and permissions require a staging smoke test.
+Run `npm run check:production-env` with the intended environment injected. It checks required values, live Clerk and configured Stripe key prefixes, HTTPS endpoint settings including enabled Docling and Upstash, and grouped secrets. Connectivity and permissions require an isolated staging smoke test. Keep production credentials out of test runs.
+
+Before applying the lexical migration, compare migration history and index definitions, rehearse a restore and reserve a maintenance window. Index creation took a ShareLock and blocked a competing write in a local transaction. Stop on drift or excessive lock waits. Use an approved rollback plan that preserves source documents and matches the deployed query version. Recheck health, role isolation, ingestion, retrieval and delivery after rollout. No hosted rollout has been performed.
 
 If hosting the standalone Next.js output, copy the build's `.next/static` and `public` directories into the corresponding locations under the emitted server directory, or serve them through the deployment platform. Start the emitted `server.js` with the intended runtime environment behind the hosting platform's HTTPS ingress.
 
 ### Pre-Launch Security Checklist
-- [ ] Review the current npm advisories before rollout. The Loop 16 lockfile scan reported zero critical and 12 high-severity findings. [Audit record](engineering/FINAL_AUDIT.md).
+- [ ] Review the current npm advisories before rollout. The isolated production dependency audit after the parse5 update reported zero critical, zero high, 18 moderate and 3 low findings. [Audit record](engineering/FINAL_AUDIT.md).
 - [x] Committed baseline Prisma SQL migration plus RLS & `pg_trgm` trigram search index migration under `prisma/migrations/`, verified via `npm run test:migrations`.
 - [x] Implemented 3-tier distributed rate limiting in `src/lib/rate-limit.ts` (Upstash Redis `INCR`/`EXPIRE` -> atomic PostgreSQL `rate_limit_counters` UPSERT -> bounded in-memory fallback).
 - [x] Persisted extended personal profile fields (`fullName`, `phone`, `emergencyContact`, `timezone`) server-side via authenticated `GET`/`PUT /api/v1/profile/personal` backed by `life_profiles`.

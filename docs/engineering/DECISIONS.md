@@ -1,5 +1,10 @@
 # Engineering decisions
 
+## Checkpoint 9
+
+Cache provider attributes separately from current access rights. Keep the stored timestamp when a user edits other reminder fields. Use the recipient calendar for delivery text. Retain lexical search as the default because the learned reranker increased latency without improving literal holdout coverage. Limit vector compensation to IDs submitted by the failed run. Keep ambiguous database commits for reconciliation.
+
+
 | Loop | Decision | Reason |
 | --- | --- | --- |
 | 0 | Keep the complete specification in `MASTER_PLAN.md` and put operating rules below the generated Next.js block in `AGENTS.md`. | The root rules stay concise. The installed Next.js generator manages its marked block and preserves the appended section. |

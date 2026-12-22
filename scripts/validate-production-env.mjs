@@ -25,7 +25,14 @@ if (
   process.exitCode = 1;
 }
 
-for (const key of ['NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_SUPABASE_URL']) {
+if ((configured('STRIPE_SECRET_KEY') && !/^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY)) ||
+    (configured('NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY') && !process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY.startsWith('pk_live_'))) {
+  console.error('Use production Stripe keys before launch.');
+  process.exitCode = 1;
+}
+
+for (const key of ['NEXT_PUBLIC_APP_URL', 'NEXT_PUBLIC_SUPABASE_URL', 'UPSTASH_REDIS_REST_URL',
+  ...(process.env.DOCLING_ENABLED === 'true' ? ['DOCLING_SERVICE_URL'] : [])]) {
   if (!configured(key)) continue;
   const url = URL.canParse(process.env[key]) ? new URL(process.env[key]) : null;
   if (url?.protocol !== 'https:' || url.username || url.password) {

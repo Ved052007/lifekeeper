@@ -7,11 +7,14 @@ import {
 } from './types';
 import { isLegacyOcrPlaceholder, isLikelyBinaryGarbage } from '@/lib/file-processing';
 import { findSourceExcerpt } from '@/lib/documents/source-evidence';
+import { deadlineDay } from '@/lib/reminders/deadlines';
+import { formatRecordCurrency } from '@/lib/records/spending';
 import { expiryDateTerms, recordedDate } from '@/lib/documents/recorded-terms';
 
 interface ExtractionOptions {
   model?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   imageBuffer?: Buffer;
   pdfBuffer?: Buffer;
 }
@@ -21,44 +24,31 @@ interface ExtractionOptions {
  */
 interface RawLLMOutput {
   classification: DocumentClassification;
-  classificationConfidence?: number;
   classificationSource: string | null;
   issuer: string | null;
   issuerSource: string | null;
-  issuerConfidence?: number;
   vendor: string | null;
   vendorSource: string | null;
-  vendorConfidence?: number;
   documentDate: string | null;
   documentDateSource: string | null;
-  documentDateConfidence?: number;
   amount: number | null;
   amountSource: string | null;
-  amountConfidence?: number;
   currency: string | null;
   currencySource: string | null;
-  currencyConfidence?: number;
   dueDate: string | null;
   dueDateSource: string | null;
-  dueDateConfidence?: number;
   expirationDate: string | null;
   expirationDateSource: string | null;
-  expirationDateConfidence?: number;
   renewalDate: string | null;
   renewalDateSource: string | null;
-  renewalDateConfidence?: number;
   warrantyDuration: string | null;
   warrantyDurationSource: string | null;
-  warrantyDurationConfidence?: number;
   invoiceNumber: string | null;
   invoiceNumberSource: string | null;
-  invoiceNumberConfidence?: number;
   policyNumber: string | null;
   policyNumberSource: string | null;
-  policyNumberConfidence?: number;
   relevantTerms: string[];
   termsSource: string | null;
-  termsConfidence?: number;
   summary: string;
 }
 
@@ -113,13 +103,13 @@ function cleanAmountValue(val: unknown): number | null {
   if (val === null || val === undefined) return null;
   if (typeof val === 'number') {
     if (isNaN(val) || !isFinite(val)) return null;
-    return Math.round(val * 100) / 100;
+    return val;
   }
   if (typeof val === 'string') {
     const cleaned = val.replace(/[^0-9.-]/g, '');
-    const parsed = parseFloat(cleaned);
-    if (isNaN(parsed)) return null;
-    return Math.round(parsed * 100) / 100;
+    if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
 }
@@ -128,274 +118,20 @@ function cleanAmountValue(val: unknown): number | null {
  * Clean ISO date values (YYYY-MM-DD)
  */
 function cleanDateValue(val: unknown): string | null {
-  const s = cleanStringValue(val);
-  if (!s) return null;
-
-  // Check if already YYYY-MM-DD
-  const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (isoMatch) {
-    return `${isoMatch[1]}-${isoMatch[2]}-${isoMatch[3]}`;
-  }
-
-  // Parse standard date without timezone skew
-  const parsed = Date.parse(s);
-  if (!isNaN(parsed)) {
-    try {
-      const d = new Date(parsed);
-      const year = d.getFullYear();
-      const month = String(d.getMonth() + 1).padStart(2, '0');
-      const day = String(d.getDate()).padStart(2, '0');
-      return `${year}-${month}-${day}`;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return deadlineDay(cleanStringValue(val));
 }
 
-interface VerifiedFieldResult {
-  sourceText: string | null;
-  confidence: number;
-}
-
-const FIELD_ANCHOR_PATTERNS: Record<string, RegExp[]> = {
-  classification: [
-    /(?:invoice|receipt|statement|bill|policy|agreement|contract|ticket|boarding\s*pass)/i,
-  ],
-  relevantTerms: [
-    /(?:terms|conditions|discount|promo|code|net\s*\d+|due\s*upon|non-refundable|cancellation|recurring)/i,
-  ],
-  invoiceNumber: [
-    /(?:invoice|inv|bill|receipt|order)[#\s.:\-_]*([A-Za-z0-9_\-\.]+)/i,
-    /(?:invoice\s*number|invoice\s*no|invoice\s*id|inv\s*#)[:\s]*([A-Za-z0-9_\-\.]+)/i,
-  ],
-  amount: [
-    /(?:total|amount\s*due|balance\s*due|grand\s*total|net\s*total|final\s*total|total\s*usd)[:\s]*[$€£¥]?\s*([0-9,]+\.[0-9]{2})/i,
-    /(?:subtotal|total|amount|balance)[:\s]*([$€£¥]?\s*[0-9,]+\.[0-9]{2})/i,
-    /[$€£¥]\s*([0-9,]+\.[0-9]{2})/,
-  ],
-  currency: [
-    /(?:usd|eur|gbp|cad|aud|inr|jpy|chf)/i,
-    /[$€£¥]/,
-  ],
-  documentDate: [
-    /(?:date|dated|invoice\s*date|issue\s*date|statement\s*date|order\s*date)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i,
-  ],
-  dueDate: [
-    /(?:due\s*date|payment\s*due|due\s*by|pay\s*by|payable\s*by)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i,
-  ],
-  expirationDate: [
-    /(?:expiration\s*date|expires\s*on|expires|valid\s*until|valid\s*through|expiry)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i,
-  ],
-  renewalDate: [
-    /(?:renewal\s*date|renews\s*on|next\s*billing|recurring\s*on)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i,
-    /\(\d{1,2}\/\d{1,2}\/\d{4}\s*-\s*(\d{1,2}\/\d{1,2}\/\d{4})\)/,
-  ],
-  warrantyDuration: [
-    /(?:warranty|guarantee|coverage)[:\s]*([0-9]+\s*(?:year|month|day)s?)/i,
-    /([0-9]+\s*(?:year|month|day)s?\s*(?:limited\s*)?warranty)/i,
-  ],
-  policyNumber: [
-    /(?:policy|policy\s*#|policy\s*no|account\s*#|member\s*id)[:\s]*([a-z0-9_\-\.]+)/i,
-  ],
-  issuer: [
-    /(?:from|issuer|company|business|provider|billed\s*by|issued\s*by)[:\s]*([A-Za-z0-9\s,\.&]{3,50})/i,
-    /(?:store|clinic|hospital|services|solutions|studios|enterprises|shop|direct)/i,
-  ],
-  vendor: [
-    /(?:vendor|merchant|seller|supplier|payee)[:\s]*([A-Za-z0-9\s,\.&]{3,50})/i,
-  ],
-};
-
-/**
- * Production-level multi-factor confidence calculator
- * Evaluates anchor proximity, exact character verification, format validity, and model certainty
- * Generates nuanced, realistic confidence scores across fields rather than static numbers
- */
+// The legacy numeric field stores literal evidence coverage, never a model
+// probability. Source excerpts must exist in the original text.
 function prepareVerification(text: string) {
-  let lowercase: string | undefined;
-  let digits: string | undefined;
   const excerpts = new Map<string, ReturnType<typeof findSourceExcerpt>>();
-  return {
-    text,
-    lowercase: () => lowercase ??= text.toLowerCase(),
-    digits: () => digits ??= text.replace(/\D/g, ''),
-    excerpt(quote: string | null) {
-      if (!quote) return null;
-      if (!excerpts.has(quote)) excerpts.set(quote, findSourceExcerpt(text, quote));
-      return excerpts.get(quote) ?? null;
-    },
+  return (quote: string | null) => {
+    if (!quote) return null;
+    if (!excerpts.has(quote)) excerpts.set(quote, findSourceExcerpt(text, quote));
+    return excerpts.get(quote)?.text ?? null;
   };
 }
 
-function computeProductionFieldConfidence(
-  fieldKey: string,
-  value: string | number | null,
-  citedSource: string | null,
-  verification: ReturnType<typeof prepareVerification>,
-  modelRawConfidence?: number
-): VerifiedFieldResult {
-  if (value === null || value === undefined || value === '') {
-    return { sourceText: null, confidence: 0 };
-  }
-
-  const strVal = String(value).trim();
-  const originalText = verification.text;
-  const lowerVal = strVal.toLowerCase();
-  const citation = verification.excerpt(citedSource);
-  const literalValue = citation ? null : verification.excerpt(strVal);
-
-  // 1. Citation & Verbatim Match Quality
-  let citationScore = 0.70;
-  let verifiedCitation: string | null = null;
-
-  if (citation) {
-    citationScore = 0.98;
-    verifiedCitation = citation.text;
-  } else if (literalValue) {
-    citationScore = 0.94;
-    const start = Math.max(0, literalValue.start - 20);
-    const end = Math.min(originalText.length, literalValue.end + 20);
-    verifiedCitation = originalText.slice(start, end).trim();
-  } else {
-    const digitsOnlyVal = strVal.replace(/\D/g, '');
-    if (digitsOnlyVal.length >= 4 && verification.digits().includes(digitsOnlyVal)) {
-      citationScore = 0.86;
-    } else {
-      citationScore = 0.60;
-    }
-  }
-
-  // 2. Anchor Proximity & Evidence Presence
-  let anchorScore = 0.72;
-  const patterns = FIELD_ANCHOR_PATTERNS[fieldKey] || [];
-  if (patterns.length > 0) {
-    let adjacentFound = false;
-    let documentFound = false;
-    let surrounding: string | undefined;
-    for (const pat of patterns) {
-      if (pat.test(originalText)) {
-        documentFound = true;
-        // Check if pattern is nearby the verified citation or value
-        if (verifiedCitation && pat.test(verifiedCitation)) {
-          adjacentFound = true;
-          break;
-        }
-        if (lowerVal) {
-          if (surrounding === undefined) {
-            const lowerText = verification.lowercase();
-            const valIdx = lowerText.indexOf(lowerVal);
-            surrounding = valIdx < 0 ? '' : lowerText.slice(
-              Math.max(0, valIdx - 60),
-              Math.min(lowerText.length, valIdx + lowerVal.length + 60)
-            );
-          }
-          if (surrounding && pat.test(surrounding)) {
-            adjacentFound = true;
-            break;
-          }
-        }
-      }
-    }
-    if (adjacentFound) {
-      anchorScore = 0.98;
-    } else if (documentFound) {
-      anchorScore = 0.88;
-    } else {
-      anchorScore = 0.68;
-    }
-  } else {
-    anchorScore = 0.85;
-  }
-
-  // 3. Format & Semantic Plausibility
-  let formatScore = 0.85;
-  switch (fieldKey) {
-    case 'invoiceNumber': {
-      const clean = strVal.replace(/[^\w-]/g, '');
-      const hasDigit = /\d/.test(clean);
-      if (clean.length >= 4 && clean.length <= 25 && hasDigit) {
-        formatScore = 0.97;
-      } else if (!hasDigit) {
-        formatScore = 0.65;
-      }
-      break;
-    }
-    case 'documentDate':
-    case 'dueDate':
-    case 'renewalDate':
-    case 'expirationDate': {
-      if (/^\d{4}-\d{2}-\d{2}$/.test(strVal)) {
-        const year = parseInt(strVal.slice(0, 4), 10);
-        if (year >= 1995 && year <= 2035) {
-          formatScore = 0.96;
-        } else {
-          formatScore = 0.65;
-        }
-      } else {
-        formatScore = 0.70;
-      }
-      break;
-    }
-    case 'amount': {
-      const num = typeof value === 'number' ? value : parseFloat(strVal);
-      if (!isNaN(num) && num > 0) {
-        formatScore = 0.96;
-      } else {
-        formatScore = 0.50;
-      }
-      break;
-    }
-    case 'currency': {
-      if (/^(USD|EUR|GBP|CAD|AUD|INR|JPY|CHF)$/i.test(strVal)) {
-        formatScore = 0.98;
-      } else {
-        formatScore = 0.75;
-      }
-      break;
-    }
-    case 'issuer':
-    case 'vendor': {
-      if (strVal.length >= 3 && strVal.length <= 50 && !/tcpdf|wordpress|whmcs|brilliant/i.test(strVal)) {
-        formatScore = 0.90;
-      } else {
-        formatScore = 0.60;
-      }
-      break;
-    }
-    case 'classification': {
-      formatScore = 0.95;
-      break;
-    }
-    case 'relevantTerms': {
-      formatScore = 0.92;
-      break;
-    }
-    default:
-      formatScore = 0.85;
-  }
-
-  // 4. Weighted Dynamic Evidence Score
-  const evidenceScore = citationScore * 0.40 + anchorScore * 0.35 + formatScore * 0.25;
-
-  let finalConfidence = evidenceScore;
-  if (typeof modelRawConfidence === 'number' && modelRawConfidence > 0 && modelRawConfidence <= 1.0) {
-    // Model confidence blends 35% with 65% objective textual evidence
-    finalConfidence = evidenceScore * 0.65 + modelRawConfidence * 0.35;
-  }
-
-  // Realistic dynamic range: 0.55 to 0.99
-  const roundedConfidence = Math.min(0.99, Math.max(0.55, Math.round(finalConfidence * 100) / 100));
-
-  return {
-    sourceText: verifiedCitation,
-    confidence: roundedConfidence,
-  };
-}
-
-/**
- * High-precision heuristic extraction engine when AI provider is unreachable
- */
 function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutput {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
   const lowerText = text.toLowerCase();
@@ -403,43 +139,27 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
 
   // 1. Classification
   let classification: DocumentClassification = 'OTHER';
-  let classificationSource: string | null = null;
-  let classificationConfidence = 0.85;
+  const classificationSource = null;
 
   if (/(?:invoice|inv[#\s]|invoiced\s*to)/i.test(lowerText) || lowerName.includes('invoice')) {
     classification = 'INVOICE';
-    classificationSource = 'Commercial invoice requesting payment';
-    classificationConfidence = 0.96;
   } else if (/(?:receipt|pos\s*terminal|register|cashier|retail)/i.test(lowerText) || lowerName.includes('receipt')) {
     classification = 'RECEIPT';
-    classificationSource = 'Proof of purchase receipt';
-    classificationConfidence = 0.95;
   } else if (/(?:utility|telecom|electric|gas|water|billing\s*statement|monthly\s*bill)/i.test(lowerText) || lowerName.includes('bill')) {
     classification = 'BILL';
-    classificationSource = 'Recurring utility or subscription bill';
-    classificationConfidence = 0.94;
   } else if (/(?:insurance|policy|certificate\s*of\s*insurance|declaration\s*page|coverage)/i.test(lowerText) || /insurance|policy/i.test(lowerName)) {
     classification = 'INSURANCE';
-    classificationSource = 'Insurance policy document';
-    classificationConfidence = 0.95;
   } else if (/(?:warranty|guarantee|limited\s*warranty)/i.test(lowerText) || lowerName.includes('warranty')) {
     classification = 'WARRANTY';
-    classificationSource = 'Product warranty document';
-    classificationConfidence = 0.95;
   } else if (/(?:agreement|contract|lease|terms\s*and\s*conditions)/i.test(lowerText) || /contract|agreement/i.test(lowerName)) {
     classification = 'CONTRACT';
-    classificationSource = 'Legal contract or agreement';
-    classificationConfidence = 0.94;
   } else if (/(?:boarding\s*pass|flight|airline|passenger|reservation|ticket)/i.test(lowerText) || /boarding|flight|travel/i.test(lowerName)) {
     classification = 'TRAVEL';
-    classificationSource = 'Travel reservation or boarding pass';
-    classificationConfidence = 0.96;
   }
 
   // 2. Invoice number
   let invoiceNumber: string | null = null;
   let invoiceNumberSource: string | null = null;
-  let invoiceNumberConfidence = 0;
 
   const invMatch =
     text.match(/(?:invoice|inv|bill|receipt|order)[#\s.:\-_]+([A-Za-z0-9_\-\.]{4,25})/i) ||
@@ -449,14 +169,12 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     if (!/^(total|date|usd|amount|subtotal|balance|credit)$/i.test(candidate)) {
       invoiceNumber = candidate;
       invoiceNumberSource = invMatch[0].trim();
-      invoiceNumberConfidence = 0.98;
     }
   }
 
   // 3. Document date
   let documentDate: string | null = null;
   let documentDateSource: string | null = null;
-  let documentDateConfidence = 0;
 
   const dateMatch =
     text.match(/(?:date|dated|invoice\s*date|issue\s*date|order\s*date)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i) ||
@@ -466,41 +184,28 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     if (parsedDate) {
       documentDate = parsedDate;
       documentDateSource = dateMatch[0].trim();
-      documentDateConfidence = 0.96;
     }
   }
 
-  // 4. Renewal date / Billing period
+  // 4. A billing period describes service coverage, not a promised renewal.
   let renewalDate: string | null = null;
   let renewalDateSource: string | null = null;
-  let renewalDateConfidence = 0;
 
-  const periodMatch =
-    text.match(/\((\d{1,2}\/\d{1,2}\/\d{4})\s*-\s*(\d{1,2}\/\d{1,2}\/\d{4})\)/) ||
-    text.match(/(?:period|billing\s*period)[:\s]*(\d{1,2}\/\d{1,2}\/\d{4})\s*-\s*(\d{1,2}\/\d{1,2}\/\d{4})/i);
-  if (periodMatch) {
-    const parsedEnd = cleanDateValue(periodMatch[2]);
-    if (parsedEnd) {
-      renewalDate = parsedEnd;
-      renewalDateSource = periodMatch[0].trim();
-      renewalDateConfidence = 0.89;
+  const renewals = /\b(?:renewal\s*date|renews(?:\s+on)?|next\s*(?:billing|payment)(?:\s+date)?|recurring\s*on)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})\b/gi;
+  for (const match of text.matchAll(renewals)) {
+    const day = cleanDateValue(match[1]);
+    if (!day || (renewalDate && day !== renewalDate)) {
+      renewalDate = null;
+      renewalDateSource = null;
+      break;
     }
-  } else {
-    const renewalMatch = text.match(/(?:renewal\s*date|renews\s*on|next\s*billing|recurring\s*on|next\s*payment)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i);
-    if (renewalMatch) {
-      const parsedRenewal = cleanDateValue(renewalMatch[1]);
-      if (parsedRenewal) {
-        renewalDate = parsedRenewal;
-        renewalDateSource = renewalMatch[0].trim();
-        renewalDateConfidence = 0.93;
-      }
-    }
+    renewalDate = day;
+    renewalDateSource = match[0].trim();
   }
 
   // 5. Due date
   let dueDate: string | null = null;
   let dueDateSource: string | null = null;
-  let dueDateConfidence = 0;
 
   const dueMatch = text.match(/(?:due\s*date|payment\s*due|due\s*by|pay\s*by|payable\s*by)[:\s]*([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{4})/i);
   if (dueMatch) {
@@ -508,54 +213,42 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     if (parsedDue) {
       dueDate = parsedDue;
       dueDateSource = dueMatch[0].trim();
-      dueDateConfidence = 0.94;
     }
   }
 
-  // 6. Currency
-  let currency = 'USD';
-  let currencySource: string | null = '$ USD currency detected';
-  const currencyConfidence = 0.98;
-
-  if (/(?:EUR|€)/i.test(text)) {
-    currency = 'EUR';
-    currencySource = '€ EUR currency symbol';
-  } else if (/(?:GBP|£)/i.test(text)) {
-    currency = 'GBP';
-    currencySource = '£ GBP currency symbol';
-  } else if (/(?:CAD|C\$)/i.test(text)) {
-    currency = 'CAD';
-    currencySource = 'CAD currency symbol';
-  } else if (/(?:INR|₹)/i.test(text)) {
-    currency = 'INR';
-    currencySource = '₹ INR currency symbol';
-  } else if (/(?:USD|\$)/i.test(text)) {
-    currency = 'USD';
-    currencySource = '$ USD currency detected';
+  // A bare dollar sign or yen/yuan symbol does not identify a currency.
+  const symbols: Record<string, string> = { '€': 'EUR', '£': 'GBP', '₹': 'INR', 'C$': 'CAD', 'US$': 'USD', 'A$': 'AUD' };
+  const currencies = new Map<string, string>();
+  for (const [token] of text.matchAll(/\b(?:EUR|GBP|CAD|INR|USD|JPY|CNY|CHF|AUD|NZD|SGD|BHD|KWD|AED|OMR|HKD|KRW)\b|\b(?:US|C|A)\$|[€£₹]/gi)) {
+    const code = token.toUpperCase();
+    currencies.set(symbols[code] ?? code, token);
   }
+  const [currency, currencySource] = currencies.size === 1 ? [...currencies][0] : [null, null];
 
-  // 7. Amount (Intelligent Total Calculation)
+  // 7. Amount
   let amount: number | null = null;
   let amountSource: string | null = null;
-  let amountConfidence = 0;
 
   // Single-line subtotal and discount matching (prevent matching across unrelated lines)
   const subtotalMatch = text.match(/(?:subtotal|sub\s*total)[^\n\d$-]*([$€£¥]|USD)?\s*([0-9,]+\.[0-9]{2})/i);
   const discountMatch = text.match(/(?:discount|promo|off)[^\n\d$-]*([$€£¥]|USD)?\s*-?([0-9,]+\.[0-9]{2})/i);
-  const explicitTotalMatch = text.match(/(?:grand\s*total|net\s*total|balance\s*due|amount\s*due|total\s*due|total\s*paid)[^\n\d$€£¥]*([$€£¥]|USD)?\s*([0-9,]+\.[0-9]{2})/i);
-
-  if (explicitTotalMatch) {
-    const parsedTotal = parseFloat(explicitTotalMatch[2].replace(/,/g, ''));
-    if (!isNaN(parsedTotal) && parsedTotal > 0) {
-      amount = parsedTotal;
-      amountSource = explicitTotalMatch[0].trim();
-      amountConfidence = 0.96;
-    }
+  // Conflicting totals require review, even when the currency agrees.
+  const totals = new Map<number, string>();
+  const totalPattern = /\b(?:grand\s*total|net\s*total|balance\s*due|amount\s*due|total\s*due|total\s*paid|total)\b[\t :]*(?:(?:EUR|GBP|CAD|INR|USD|JPY|CNY|CHF|AUD|NZD|SGD|BHD|KWD|AED|OMR|HKD|KRW)[\t ]*)?(?:(?:US|C|A)?\$|[€£¥₹])?[\t ]*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,3})?)(?![\d.,/%-])/gi;
+  for (const [excerpt, value] of text.matchAll(totalPattern)) {
+    const parsed = Number(value.replaceAll(',', ''));
+    if (Number.isFinite(parsed)) totals.set(parsed, excerpt.trim());
+    if (totals.size > 1) break;
+  }
+  if (totals.size === 1) {
+    const [value, excerpt] = [...totals][0];
+    amount = value;
+    amountSource = excerpt;
   }
 
   // Scan for line items and monetary amounts
-  if (amount === null) {
-    const positiveAmounts = new Map<number, { count: number; source: string }>();
+  if (totals.size === 0 && currencies.size <= 1) {
+    const positiveAmounts = new Map<number, { source: string }>();
     let subtotalVal: number | null = null;
     let discountVal: number | null = null;
 
@@ -583,15 +276,11 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
         if (dm) discountVal = Math.abs(parseFloat(dm[1].replace(/,/g, '')));
       }
 
-      const amtMatches = Array.from(line.matchAll(/(?:USD|\$|€|£)\s*([0-9,]+\.[0-9]{2})/gi));
+      const amtMatches = Array.from(line.matchAll(/(?:USD|\$|€|£)\s*((?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2,3})(?![\d.,/%-])/gi));
       for (const m of amtMatches) {
         const val = parseFloat(m[1].replace(/,/g, ''));
         if (!isNaN(val) && val > 0) {
-          const existing = positiveAmounts.get(val);
-          positiveAmounts.set(val, {
-            count: (existing?.count || 0) + 1,
-            source: line.trim(),
-          });
+          positiveAmounts.set(val, { source: line.trim() });
         }
       }
     }
@@ -601,15 +290,16 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
       if (positiveAmounts.has(net)) {
         amount = net;
         amountSource = positiveAmounts.get(net)!.source;
-        amountConfidence = 0.95;
       }
     }
 
-    if (amount === null && positiveAmounts.size > 0) {
-      const sorted = Array.from(positiveAmounts.entries()).sort((a, b) => b[1].count - a[1].count || b[0] - a[0]);
-      amount = sorted[0][0];
-      amountSource = sorted[0][1].source;
-      amountConfidence = sorted[0][1].count > 1 ? 0.94 : 0.86;
+    // A frequent or large line item alone is not a documented total.
+    if (amount === null && positiveAmounts.size === 1 && subtotalVal == null && discountVal == null) {
+      const [[value, entry]] = positiveAmounts;
+      if (/\b(?:total|balance|amount|paid|price|premium|charge)\b/i.test(entry.source) && !/\btotal\s+tax\b/i.test(entry.source)) {
+        amount = value;
+        amountSource = entry.source;
+      }
     }
   }
 
@@ -618,7 +308,6 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
   let vendor: string | null = null;
   let issuerSource: string | null = null;
   let vendorSource: string | null = null;
-  let vendorConfidence = 0;
 
   const isExcludedEntity = (name: string): boolean => {
     const n = name.toLowerCase();
@@ -639,7 +328,6 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
           issuer = cand;
           vendorSource = cand;
           issuerSource = cand;
-          vendorConfidence = 0.86;
           break;
         }
       }
@@ -661,7 +349,6 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
         issuer = line;
         vendorSource = line;
         issuerSource = line;
-        vendorConfidence = 0.84;
         break;
       }
     }
@@ -678,64 +365,52 @@ function fallbackHeuristicExtraction(text: string, fileName: string): RawLLMOutp
     }
   }
   const termsSource = relevantTerms.length > 0 ? relevantTerms.join('; ') : null;
-  const termsConfidence = relevantTerms.length > 0 ? 0.91 : 0;
 
   // 10. Policy Number (if insurance/contract)
   let policyNumber: string | null = null;
   let policyNumberSource: string | null = null;
-  let policyNumberConfidence = 0;
 
   const policyMatch = text.match(/(?:policy|pol|account)[#\s.:]+([A-Z0-9_-]{4,20})/i);
   if (policyMatch) {
     policyNumber = policyMatch[1];
     policyNumberSource = policyMatch[0];
-    policyNumberConfidence = 0.93;
   }
 
   const expiry = recordedDate(text, expiryDateTerms);
-  // 11. Summary
-  const summary = `${classification} from ${vendor || 'vendor'} for ${relevantTerms[0] || 'service'} totaling ${currency} ${amount != null ? amount.toFixed(2) : '0.00'}${renewalDate ? ` renewing on ${renewalDate}` : ''}.`;
+  if (currencies.size > 1) {
+    amount = null;
+    amountSource = null;
+  }
+  const total = amount != null && currency ? ` totaling ${formatRecordCurrency(amount, currency)}` : '';
+  const summary = `${classification}${vendor ? ` from ${vendor}` : ''}${total}${renewalDate ? ` renewing on ${renewalDate}` : ''}.`;
 
   return {
     classification,
-    classificationConfidence,
     classificationSource,
     issuer,
     issuerSource,
-    issuerConfidence: vendorConfidence,
     vendor,
     vendorSource,
-    vendorConfidence,
     documentDate,
     documentDateSource,
-    documentDateConfidence,
     amount,
     amountSource,
-    amountConfidence,
     currency,
     currencySource,
-    currencyConfidence,
     dueDate,
     dueDateSource,
-    dueDateConfidence,
     expirationDate: expiry?.value ?? null,
     expirationDateSource: expiry?.excerpt ?? null,
-    expirationDateConfidence: expiry ? 0.94 : 0,
     renewalDate,
     renewalDateSource,
-    renewalDateConfidence,
     warrantyDuration: null,
     warrantyDurationSource: null,
-    warrantyDurationConfidence: 0,
     invoiceNumber,
     invoiceNumberSource,
-    invoiceNumberConfidence,
     policyNumber,
     policyNumberSource,
-    policyNumberConfidence,
     relevantTerms,
     termsSource,
-    termsConfidence,
     summary,
   };
 }
@@ -748,7 +423,7 @@ async function callGeminiForIntelligence(
   fileName: string,
   mimeType: string,
   apiKey: string,
-  timeoutMs: number = 25000,
+  signal: AbortSignal,
   imageBuffer?: Buffer,
   pdfBuffer?: Buffer
 ): Promise<RawLLMOutput> {
@@ -788,7 +463,7 @@ CRITICAL INSTRUCTIONS:
    - currency: 3-letter currency code (e.g. "USD", "EUR", "GBP", "CAD").
    - dueDate: Payment due date in YYYY-MM-DD if applicable.
    - expirationDate: Expiration date in YYYY-MM-DD (policy, warranty, passport, or lease expiry).
-   - renewalDate: Renewal or next billing date in YYYY-MM-DD. For recurring subscriptions/memberships showing a billing period (e.g. "06/23/2018 - 07/23/2018"), extract the period end date as the renewal date (e.g. "2018-07-23").
+   - renewalDate: Explicit renewal or next billing date in YYYY-MM-DD. Never infer renewal from a billing or service period. Return null for conflicting dates.
    - warrantyDuration: Warranty coverage duration (e.g. "2 years", "12 months").
    - invoiceNumber: Invoice or receipt reference code (e.g. "13594027").
    - policyNumber: Policy or account number.
@@ -798,56 +473,38 @@ CRITICAL INSTRUCTIONS:
 3. JSON SCHEMA:
 Return a valid JSON object with EXACTLY these property names:
 - "classification": One of "RECEIPT", "INVOICE", "BILL", "INSURANCE", "WARRANTY", "CONTRACT", "TRAVEL", "OTHER"
-- "classificationConfidence": number (0.0 to 1.0)
 - "classificationSource": exact text snippet or null
 - "issuer": string or null
-- "issuerConfidence": number (0.0 to 1.0)
 - "issuerSource": exact text snippet or null
 - "vendor": string or null
-- "vendorConfidence": number (0.0 to 1.0)
 - "vendorSource": exact text snippet or null
 - "documentDate": "YYYY-MM-DD" or null
-- "documentDateConfidence": number (0.0 to 1.0)
 - "documentDateSource": exact text snippet or null
 - "amount": number or null
-- "amountConfidence": number (0.0 to 1.0)
 - "amountSource": exact text snippet or null
 - "currency": string or null
-- "currencyConfidence": number (0.0 to 1.0)
 - "currencySource": exact text snippet or null
 - "dueDate": "YYYY-MM-DD" or null
-- "dueDateConfidence": number (0.0 to 1.0)
 - "dueDateSource": exact text snippet or null
 - "expirationDate": "YYYY-MM-DD" or null
-- "expirationDateConfidence": number (0.0 to 1.0)
 - "expirationDateSource": exact text snippet or null
 - "renewalDate": "YYYY-MM-DD" or null
-- "renewalDateConfidence": number (0.0 to 1.0)
 - "renewalDateSource": exact text snippet or null
 - "warrantyDuration": string or null
-- "warrantyDurationConfidence": number (0.0 to 1.0)
 - "warrantyDurationSource": exact text snippet or null
 - "invoiceNumber": string or null
-- "invoiceNumberConfidence": number (0.0 to 1.0)
 - "invoiceNumberSource": exact text snippet or null
 - "policyNumber": string or null
-- "policyNumberConfidence": number (0.0 to 1.0)
 - "policyNumberSource": exact text snippet or null
 - "relevantTerms": array of strings
-- "termsConfidence": number (0.0 to 1.0)
 - "termsSource": exact text snippet or null
 - "summary": string
 
-4. STRICT ACCURACY & PRODUCTION CONFIDENCE RULES:
-   - DO NOT INVENT MISSING VALUES. If absent, use null (or empty array) with 0.0 confidence.
-   - Assign nuanced, granular confidence (0.50 to 0.99) based on directness of evidence:
-     * 0.98-0.99: explicitly labeled verbatim values (e.g. "Invoice #13594027", explicit "Total: $37.50")
-     * 0.90-0.95: calculated or derived line-item totals or clear merchant headers
-     * 0.80-0.89: inferred entity names or renewal dates from billing periods
-     * 0.60-0.79: ambiguous or weakly anchored data
-     * NEVER return a uniform 0.95 across all fields.
+4. ACCURACY RULES:
+   - Use null for missing or ambiguous values and [] for missing terms.
+   - Include verbatim field excerpts. A bare $ is ambiguous. Never combine currencies.
    - NEVER confuse document generation software (e.g. "Brilliant Directories", "TCPDF", "WHMCS", "WordPress", "Adobe Acrobat") with the actual issuing merchant or vendor. Look for the actual company name (e.g. "Your Business Name") providing the service or billing the customer.
-   - For total amount, always extract or calculate the final net amount due/paid (e.g. Subtotal $50.00 minus 25% discount $12.50 = Net Total $37.50). Never return 0.00 if there are active billable amounts.`;
+   - Use an explicit total from the source, including an explicit zero. Do not calculate a missing amount.`;
 
   const modelCandidates = [
     'gemini-3.5-flash-lite',
@@ -855,79 +512,78 @@ Return a valid JSON object with EXACTLY these property names:
     'gemini-2.5-flash-lite',
     'gemini-3.1-flash-lite',
   ];
-  let lastError: Error | null = null;
-
   for (const model of modelCandidates) {
-    try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    signal.throwIfAborted();
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
-      const parts: any[] = [{ text: prompt }];
-      // Attach visual image buffer if available (up to 15MB) for multimodal vision OCR
-      if (imageBuffer && mimeType.startsWith('image/') && imageBuffer.length <= 15 * 1024 * 1024) {
-        parts.push({
-          inlineData: {
-            mimeType,
-            data: imageBuffer.toString('base64'),
-          },
-        });
-      }
-      // Attach visual PDF buffer if available (up to 15MB) so Gemini Vision inspects real page layout
-      if (pdfBuffer && mimeType === 'application/pdf' && pdfBuffer.length <= 15 * 1024 * 1024) {
-        parts.push({
-          inlineData: {
-            mimeType: 'application/pdf',
-            data: pdfBuffer.toString('base64'),
-          },
-        });
-      }
-
-      const generationConfig: Record<string, unknown> = {
-        responseMimeType: 'application/json',
-      };
-      if (!model.startsWith('gemini-4-')) {
-        generationConfig.temperature = 0.1;
-      }
-
-      const response = await fetch(url, {
-        method: 'POST',
-        signal: AbortSignal.timeout(timeoutMs),
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': 'aistudio-build',
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [{ text: prompt }];
+    // Attach visual image buffer if available (up to 15MB) for multimodal vision OCR
+    if (imageBuffer && mimeType.startsWith('image/') && imageBuffer.length <= 15 * 1024 * 1024) {
+      parts.push({
+        inlineData: {
+          mimeType,
+          data: imageBuffer.toString('base64'),
         },
-        body: JSON.stringify({
-          contents: [{ parts }],
-          generationConfig,
-        }),
       });
-
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        lastError = new Error(`Model ${model} returned HTTP ${response.status}`);
-        console.warn(`[GEMINI] ${lastError.message}`);
-        continue;
-      }
-
-      const data = await response.json();
-      const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) throw new Error('No content returned from Gemini');
-
-      // Strip accidental markdown JSON fences before parsing
-      const strippedJson = rawText
-        .trim()
-        .replace(/^```(?:json)?\s*/i, '')
-        .replace(/\s*```$/, '')
-        .trim();
-
-      const parsed = JSON.parse(strippedJson) as RawLLMOutput;
-      return parsed;
-    } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
-      console.warn(`[GEMINI] Attempt with ${model} failed`);
     }
-  }
+    // Attach visual PDF buffer if available (up to 15MB) so Gemini Vision inspects real page layout
+    if (pdfBuffer && mimeType === 'application/pdf' && pdfBuffer.length <= 15 * 1024 * 1024) {
+      parts.push({
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: pdfBuffer.toString('base64'),
+        },
+      });
+    }
 
-  throw lastError || new Error('All Gemini model candidates failed');
+    const generationConfig: Record<string, unknown> = {
+      responseMimeType: 'application/json',
+    };
+    if (!model.startsWith('gemini-4-')) {
+      generationConfig.temperature = 0.1;
+    }
+
+    const response = await fetch(url, {
+      method: 'POST',
+      signal,
+      redirect: 'error',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        contents: [{ parts }],
+        generationConfig,
+      }),
+    });
+
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      // Only missing models justify trying another candidate on the same account.
+      if (response.status === 404) continue;
+      throw new Error('Extraction provider unavailable');
+    }
+
+    const data = await response.json();
+    signal.throwIfAborted();
+    const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) throw new Error('No content returned from Gemini');
+
+    // Strip accidental markdown JSON fences before parsing
+    const strippedJson = rawText
+      .trim()
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+
+    const parsed = JSON.parse(strippedJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        !DocumentClassificationEnum.safeParse(parsed.classification).success) {
+      throw new Error('Invalid extraction response');
+    }
+    return parsed;
+  }
+  throw new Error('No supported extraction model available');
 }
 
 function buildFailedIntelligence(startedAt: string, errorMessage: string, modelUsed: string): ExtractedIntelligence {
@@ -963,6 +619,7 @@ export async function extractDocumentIntelligence(
   mimeType: string,
   options: ExtractionOptions = {}
 ): Promise<ExtractedIntelligence> {
+  options.signal?.throwIfAborted();
   const startedAt = new Date().toISOString();
 
   // 1. Validation & Text Sanitization (reject binary streams and legacy fake OCR placeholders)
@@ -989,25 +646,26 @@ export async function extractDocumentIntelligence(
 
   if (hasUsableApiKey && apiKey) {
     try {
+      const deadline = AbortSignal.timeout(options.timeoutMs ?? 25000);
       raw = await callGeminiForIntelligence(
         cleanText,
         fileName,
         mimeType,
         apiKey,
-        options.timeoutMs ?? 25000,
+        options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
         options.imageBuffer,
         options.pdfBuffer
       );
       modelUsed = 'google-gemini-intelligence';
-    } catch (aiError) {
-      const aiErrMsg = aiError instanceof Error ? aiError.message : 'Multimodal AI extraction failed';
+    } catch {
+      options.signal?.throwIfAborted();
       console.warn('[INTELLIGENCE] AI call failed');
 
       // Never return fake SUCCESS on an unreadable scanned PDF / image when AI Vision OCR failed
       if (cleanText.length < 10) {
         return buildFailedIntelligence(
           startedAt,
-          `No local text could be extracted and AI vision OCR failed: ${aiErrMsg}`,
+          'No local text could be extracted and AI vision OCR failed. Retry or upload a readable copy.',
           'google-gemini-failed'
         );
       }
@@ -1028,88 +686,49 @@ export async function extractDocumentIntelligence(
   }
 
   // 3. Schema Normalization & Verification (Ensure no invented values)
-  const verification = prepareVerification(cleanText);
-  const rawClassification = raw.classification || (raw as any).documentClass || (raw as any).classificationType || (raw as any).documentType;
-  const classificationValue = normalizeClassification(rawClassification);
-
-  const rawClassificationSource = cleanStringValue(raw.classificationSource || (raw as any).documentClassSource || (raw as any).classificationSourceText);
-
-  let classificationConfidence = typeof raw.classificationConfidence === 'number'
-    ? Math.min(0.99, Math.max(0.5, raw.classificationConfidence))
-    : 0.85;
-  if (cleanText) {
-    const classResult = computeProductionFieldConfidence(
-      'classification',
-      classificationValue,
-      rawClassificationSource,
-      verification,
-      classificationConfidence
-    );
-    classificationConfidence = Math.max(0.70, classResult.confidence);
-  }
-
-  const classificationField: ExtractedField<DocumentClassification> = {
-    value: classificationValue,
-    confidence: classificationConfidence,
-    sourceText: verification.excerpt(rawClassificationSource)?.text ?? null,
-  };
+  const excerpt = prepareVerification(cleanText);
+  const aliases = raw as unknown as Record<string, unknown>;
+  const classificationValue = normalizeClassification(raw.classification || aliases.documentClass || aliases.classificationType || aliases.documentType);
 
   const createField = <T extends string | number>(
-    fieldKey: string,
     rawVal: unknown,
     cleaner: (v: unknown) => T | null,
-    sourceCite: string | null,
-    modelConfidence?: number
+    sourceCite: string | null
   ): ExtractedField<T | null> => {
-    const val = cleaner(rawVal);
-    const { sourceText, confidence } = computeProductionFieldConfidence(
-      fieldKey,
-      val,
-      sourceCite,
-      verification,
-      modelConfidence
-    );
-    return {
-      value: val,
-      confidence,
-      sourceText,
-      isEdited: false,
-    };
+    const value = cleaner(rawVal);
+    if (value === null) return { value, confidence: 0, sourceText: null, isEdited: false };
+    const cited = excerpt(cleanStringValue(sourceCite));
+    const matches = (source: string) => typeof value === 'number'
+      ? Array.from(source.matchAll(/(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?/g))
+          .some(([amount]) => Number(amount.replaceAll(',', '')) === value)
+      : source.toLowerCase().includes(value.toLowerCase());
+    const literal = cited && matches(cited) ? cited : typeof value === 'number' ? null : excerpt(String(value));
+    const sourceText = literal && matches(literal) ? literal : cited;
+    return { value, confidence: Number(Boolean(sourceText && matches(sourceText))), sourceText, isEdited: false };
   };
-
-  const issuerField = createField<string>('issuer', raw.issuer, cleanStringValue, raw.issuerSource, raw.issuerConfidence);
-  const vendorField = createField<string>('vendor', raw.vendor || raw.issuer, cleanStringValue, raw.vendorSource || raw.issuerSource, raw.vendorConfidence);
-  const documentDateField = createField<string>('documentDate', raw.documentDate, cleanDateValue, raw.documentDateSource, raw.documentDateConfidence);
-  const amountField = createField<number>('amount', raw.amount, cleanAmountValue, raw.amountSource, raw.amountConfidence);
-  const currencyField = createField<string>('currency', raw.currency, cleanStringValue, raw.currencySource, raw.currencyConfidence);
-  const dueDateField = createField<string>('dueDate', raw.dueDate, cleanDateValue, raw.dueDateSource, raw.dueDateConfidence);
-  const expirationDateField = createField<string>('expirationDate', raw.expirationDate, cleanDateValue, raw.expirationDateSource, raw.expirationDateConfidence);
-  const renewalDateField = createField<string>('renewalDate', raw.renewalDate, cleanDateValue, raw.renewalDateSource, raw.renewalDateConfidence);
-  const warrantyDurationField = createField<string>('warrantyDuration', raw.warrantyDuration, cleanStringValue, raw.warrantyDurationSource, raw.warrantyDurationConfidence);
-  const invoiceNumberField = createField<string>('invoiceNumber', raw.invoiceNumber, cleanStringValue, raw.invoiceNumberSource, raw.invoiceNumberConfidence);
-  const policyNumberField = createField<string>('policyNumber', raw.policyNumber, cleanStringValue, raw.policyNumberSource, raw.policyNumberConfidence);
+  const classificationField = createField(classificationValue, () => classificationValue,
+    cleanStringValue(raw.classificationSource || aliases.documentClassSource || aliases.classificationSourceText));
+  const issuerField = createField<string>(raw.issuer, cleanStringValue, raw.issuerSource);
+  const vendorField = createField<string>(raw.vendor || raw.issuer, cleanStringValue, raw.vendorSource || raw.issuerSource);
+  const documentDateField = createField<string>(raw.documentDate, cleanDateValue, raw.documentDateSource);
+  const amountField = createField<number>(raw.amount, cleanAmountValue, raw.amountSource);
+  const currencyField = createField<string>(raw.currency, cleanStringValue, raw.currencySource);
+  const dueDateField = createField<string>(raw.dueDate, cleanDateValue, raw.dueDateSource);
+  const expirationDateField = createField<string>(raw.expirationDate, cleanDateValue, raw.expirationDateSource);
+  const renewalDateField = createField<string>(raw.renewalDate, cleanDateValue, raw.renewalDateSource);
+  const warrantyDurationField = createField<string>(raw.warrantyDuration, cleanStringValue, raw.warrantyDurationSource);
+  const invoiceNumberField = createField<string>(raw.invoiceNumber, cleanStringValue, raw.invoiceNumberSource);
+  const policyNumberField = createField<string>(raw.policyNumber, cleanStringValue, raw.policyNumberSource);
 
   // Relevant terms
   const termsList = Array.isArray(raw.relevantTerms)
-    ? raw.relevantTerms.map(t => String(t).trim()).filter(Boolean)
+    ? raw.relevantTerms.slice(0, 100).map(t => String(t).trim()).filter(t => t.length > 0 && t.length <= 500)
     : [];
-  const termsSourceRaw = raw.termsSource || (raw as any).relevantTermsSource;
-  let termsConfidence = 0;
-  if (termsList.length > 0) {
-    const rawConf = typeof raw.termsConfidence === 'number' ? raw.termsConfidence : 0.88;
-    const termVerification = computeProductionFieldConfidence(
-      'relevantTerms',
-      termsList.join('; '),
-      cleanStringValue(termsSourceRaw),
-      verification,
-      rawConf
-    );
-    termsConfidence = Math.max(0.65, termVerification.confidence);
-  }
+  const termsSource = excerpt(cleanStringValue(raw.termsSource || aliases.relevantTermsSource));
   const relevantTermsField: ExtractedField<string[]> = {
     value: termsList,
-    confidence: termsConfidence,
-    sourceText: verification.excerpt(cleanStringValue(termsSourceRaw))?.text ?? null,
+    confidence: termsList.length ? termsList.filter(term => excerpt(term)).length / termsList.length : 0,
+    sourceText: termsSource,
     isEdited: false,
   };
 

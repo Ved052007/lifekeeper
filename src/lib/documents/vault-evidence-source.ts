@@ -44,6 +44,20 @@ export async function loadCurrentEvidence(organizationId: string, rows: Evidence
   })
 }
 
+// Legacy authored text can have no processing record. An explicit failed or
+// in-progress state must never be treated as a completed extraction.
+export function evidenceStatus(row: Pick<EvidenceRow, 'processing' | 'extractedText'>) {
+  const metadata = jsonObject(row.processing)
+  const state = metadata.currentStatus ?? metadata.status
+  if (state == null) return row.extractedText ? 'COMPLETED' : 'QUEUED'
+  return typeof state === 'string' ? state.toUpperCase() : 'FAILED'
+}
+
+export function readableExtraction(row: Pick<EvidenceRow, 'processing' | 'extractedText'>) {
+  const status = evidenceStatus(row)
+  return status === 'COMPLETED' || status === 'PARTIAL'
+}
+
 const fields = { id: true, name: true, extractedText: true, content: true, processing: true } as const
 const maxCandidates = 100
 
@@ -59,7 +73,12 @@ export async function readVaultEvidence(organizationId: string, scope: Prisma.Do
     where: { organizationId, ...activeEvidence, AND: [scope, { OR: contains }] },
     select: fields, orderBy: { id: 'asc' }, take: maxCandidates + 1,
   })
-  return { sources: await loadCurrentEvidence(organizationId, rows.slice(0, maxCandidates)), limited: rows.length > maxCandidates }
+  const candidates = rows.slice(0, maxCandidates)
+  const sources = await loadCurrentEvidence(organizationId, candidates.filter(readableExtraction))
+  return {
+    sources, limited: rows.length > maxCandidates,
+    incomplete: sources.length !== candidates.length || candidates.some(row => evidenceStatus(row) === 'PARTIAL'),
+  }
 }
 
 export async function recheckVaultEvidence(organizationId: string, scope: Prisma.DocumentWhereInput, ids: string[]) {
@@ -68,5 +87,5 @@ export async function recheckVaultEvidence(organizationId: string, scope: Prisma
     where: { organizationId, ...activeEvidence, id: { in: ids }, AND: [scope] },
     select: fields,
   })
-  return loadCurrentEvidence(organizationId, rows)
+  return loadCurrentEvidence(organizationId, rows.filter(readableExtraction))
 }

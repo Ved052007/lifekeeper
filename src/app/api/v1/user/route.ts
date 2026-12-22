@@ -104,181 +104,68 @@
 
 import { NextRequest, NextResponse } from 'next/server'
 import { auth, currentUser } from '@clerk/nextjs/server'
-import { z } from 'zod'
 import { db } from '@/lib/db'
-import { provisionUser } from '@/lib/auth/provision-user'
+import { getCurrentUser } from '@/lib/auth'
 import { UserUpdateSchema } from '@/lib/validations'
-import { handleApiError, asyncHandler, commonErrors } from '@/lib/api-errors'
-import { withRateLimit, rateLimitConfigs } from '@/lib/rate-limit'
+import { asyncHandler, commonErrors } from '@/lib/api-errors'
 import { cacheManager } from '@/lib/cache'
 import { UsageTrackingService, UsageType } from '@/lib/usage-tracking'
+import { readBoundedJson, RequestBodyError } from '@/lib/security/request-body'
 
-// Extract user data fetching logic for caching
-async function fetchUserData(userId: string) {
-  // Get user from Clerk
-  const clerkUser = await currentUser()
-  
-  if (!clerkUser) {
-    throw commonErrors.notFound('User session')
-  }
+const headers = { 'Cache-Control': 'private, no-store' }
 
-  // Get user from local database
-  const dbUser = await db.user.findUnique({
-    where: { clerkId: userId, deletedAt: null },
-    include: { 
-      organization: {
-        select: {
-          id: true,
-          name: true,
-          slug: true
-        }
-      }
-    }
-  })
-
-  // Combine Clerk and database user data
-  const userData = {
-    id: clerkUser.id,
-    email: clerkUser.emailAddresses[0]?.emailAddress,
-    firstName: clerkUser.firstName,
-    lastName: clerkUser.lastName,
-    imageUrl: clerkUser.imageUrl,
-    createdAt: clerkUser.createdAt,
-    lastSignInAt: clerkUser.lastSignInAt,
-    
-    // Database user data
-    dbId: dbUser?.id,
-    role: dbUser?.role,
-    organization: dbUser?.organization,
-    timezone: dbUser?.timezone,
-    emailOptIn: dbUser?.emailOptIn,
-    lastActiveAt: dbUser?.lastActiveAt
-  }
-
-  return {
-    success: true,
-    data: userData,
-    organizationId: dbUser?.organizationId
-  }
+async function activeAccount() {
+  const { userId } = await auth()
+  if (!userId) throw commonErrors.unauthorized()
+  const user = await getCurrentUser({ throwOnError: true })
+  if (!user || user.clerkId !== userId) throw commonErrors.forbidden()
+  return user
 }
 
-// GET /api/user - Get current user information
 export const GET = asyncHandler(async () => {
-  // Check authentication
-  const { userId } = await auth()
-  
-  if (!userId) {
-    throw commonErrors.unauthorized()
-  }
-
-  // Use cache with 1-hour TTL and smart invalidation
-  const result = await cacheManager.withCache(
-    `user:${userId}:preferences`,
-    () => fetchUserData(userId),
-    {
-      ttl: 3600, // 1 hour
-      userId,
-      prefix: 'user:'
-    }
-  )
-
-  // Track this API call (only for cache misses to avoid double-counting)
-  if (!result.cached && result.data.organizationId) {
+  const user = await activeAccount()
+  // Cache only provider attributes. Read membership and preferences on every request.
+  const profile = await cacheManager.withCache('clerk-profile:' + user.clerkId, async () => {
+    const current = await currentUser()
+    if (!current || current.id !== user.clerkId) throw commonErrors.forbidden()
+    return { id: current.id, email: current.emailAddresses[0]?.emailAddress,
+      firstName: current.firstName, lastName: current.lastName, imageUrl: current.imageUrl,
+      createdAt: current.createdAt, lastSignInAt: current.lastSignInAt }
+  }, { ttl: 3600, userId: user.clerkId })
+  if (!profile.cached) {
     try {
       await UsageTrackingService.trackUsage({
-        organizationId: result.data.organizationId,
-        usageType: UsageType.API_CALL,
-        quantity: 1,
-        resourceType: 'user',
-        metadata: {
-          endpoint: '/api/user',
-          cached: result.cached
-        }
-      });
-    } catch (trackingError) {
-      console.warn('Failed to track user API usage:', trackingError);
-      // Don't fail the request if tracking fails
+        organizationId: user.organizationId, usageType: UsageType.API_CALL, quantity: 1,
+        resourceType: 'user', metadata: { endpoint: '/api/user', cached: false },
+      })
+    } catch {
+      console.warn('User API usage tracking unavailable')
     }
   }
-
-  return NextResponse.json({
-    success: result.data.success,
-    data: result.data.data
-  })
+  const { id, name, slug } = user.organization
+  return NextResponse.json({ success: true, data: {
+    ...profile.data, dbId: user.id, role: user.role, organization: { id, name, slug },
+    firstName: user.firstName ?? profile.data.firstName, lastName: user.lastName ?? profile.data.lastName,
+    timezone: user.timezone, emailOptIn: user.emailOptIn, lastActiveAt: user.lastActiveAt,
+  } }, { headers })
 })
 
-// PATCH /api/user - Update user information
 export const PATCH = asyncHandler(async (request: NextRequest) => {
-  // Check authentication
-  const { userId } = await auth()
-  
-  if (!userId) {
-    throw commonErrors.unauthorized()
+  const user = await activeAccount()
+  let body: unknown
+  try {
+    body = await readBoundedJson(request, 64 * 1024)
+  } catch (error) {
+    if (!(error instanceof RequestBodyError)) throw error
+    return NextResponse.json({ success: false, error: error.message }, { status: error.status, headers })
   }
-
-  // Parse and validate request body
-  const body = await request.json()
-  const validatedData = UserUpdateSchema.parse(body)
-
-    // Check if user exists in database
-    let dbUser = await db.user.findUnique({
-      where: { clerkId: userId, deletedAt: null }
-    })
-
-    if (!dbUser) {
-      const clerkUser = await currentUser()
-      if (!clerkUser) {
-        throw commonErrors.notFound('User session')
-      }
-
-      const provisioned = await provisionUser(clerkUser)
-      dbUser = await db.user.update({
-        where: { id: provisioned.id },
-        data: {
-          ...validatedData,
-          lastActiveAt: new Date()
-        }
-      })
-    } else {
-      // Update existing user
-      dbUser = await db.user.update({
-        where: { clerkId: userId },
-        data: {
-          ...validatedData,
-          lastActiveAt: new Date()
-        }
-      })
-    }
-
-    // Update Clerk user if firstName/lastName changed
-    if (validatedData.firstName || validatedData.lastName) {
-      // Note: In production, you might want to update Clerk user data too
-      // This requires the Clerk Backend API
-      console.log('Note: Clerk user update would happen here in production')
-    }
-
-    // Clear user preferences cache since user data changed
-    try {
-      await cacheManager.invalidate(`user:${userId}:preferences`)
-      console.log('Cleared user preferences cache due to user update')
-    } catch (cacheError) {
-      console.warn('Failed to clear user preferences cache after user update:', cacheError)
-      // Don't fail the request if cache clearing fails
-    }
-
-    return NextResponse.json({
-      success: true,
-      data: {
-        id: dbUser.id,
-        clerkId: dbUser.clerkId,
-        email: dbUser.email,
-        firstName: dbUser.firstName,
-        lastName: dbUser.lastName,
-        timezone: dbUser.timezone,
-        emailOptIn: dbUser.emailOptIn,
-        role: dbUser.role,
-        lastActiveAt: dbUser.lastActiveAt,
-        updatedAt: dbUser.updatedAt
-      }
-    })
+  const changes = UserUpdateSchema.parse(body)
+  const data = await db.user.update({
+    where: { id: user.id, clerkId: user.clerkId, organizationId: user.organizationId,
+      deletedAt: null, organization: { deletedAt: null } },
+    data: { ...changes, lastActiveAt: new Date() },
+    select: { id: true, clerkId: true, email: true, firstName: true, lastName: true, timezone: true,
+      emailOptIn: true, role: true, lastActiveAt: true, updatedAt: true },
+  })
+  return NextResponse.json({ success: true, data }, { headers })
 })

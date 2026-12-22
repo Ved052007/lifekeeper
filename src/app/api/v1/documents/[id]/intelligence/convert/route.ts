@@ -32,16 +32,15 @@ export async function POST(
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     const code = (error as { code?: string } | null)?.code;
-    if (code === 'P2034') {
+    if (code === 'P2034' || code === 'P2002') {
       return NextResponse.json({ error: 'The document or its records changed. Retry the conversion.' }, { status: 409 });
     }
-    console.error('Error converting approved document to personal record:', error);
 
     const rawMessage = error instanceof Error ? error.message : '';
-    if (rawMessage.includes('approved')) {
+    if (rawMessage === 'Document intelligence must be explicitly reviewed and approved before converting it into a personal record.') {
       return NextResponse.json({ error: rawMessage }, { status: 409 });
     }
-    if (rawMessage.includes('not found') && !rawMessage.includes('Transaction not found') && !rawMessage.includes('invocation in')) {
+    if (rawMessage === 'Document not found or access denied') {
       return NextResponse.json({ error: rawMessage }, { status: 404 });
     }
     if (code === 'P2028' || code === 'P2024' || rawMessage.includes('Transaction API error')) {

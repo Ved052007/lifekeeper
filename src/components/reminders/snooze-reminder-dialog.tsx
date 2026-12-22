@@ -35,7 +35,7 @@ function SnoozeReminderForm({
   const [presetDays, setPresetDays] = React.useState<number>(1);
   const [customDate, setCustomDate] = React.useState(() => {
     const in3Days = new Date();
-    in3Days.setDate(in3Days.getDate() + 3);
+    in3Days.setUTCDate(in3Days.getUTCDate() + 3);
     return in3Days.toISOString().split('T')[0];
   });
   const [reason, setReason] = React.useState('');

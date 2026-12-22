@@ -253,7 +253,7 @@ export function AssetsPanel({
         purchaseDate: purchaseDate || null,
         purchasePrice: numericPrice,
         estimatedValue: numericPrice,
-        currency: currency.trim().toUpperCase() || 'USD',
+        currency: currency.trim().toUpperCase(),
         warrantyId: warrantyId || null,
         receiptDocumentId: receiptDocIds[0] || null,
         notes: notes.trim() || null,
@@ -586,7 +586,7 @@ export function AssetsPanel({
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2 space-y-1">
                   <label className="text-xs font-medium">Purchase Price</label>
-                  <Input type="number" step="0.01" min="0" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} placeholder="2499.00" className="h-9 text-xs" />
+                  <Input type="number" step="any" min="0" value={purchasePrice} onChange={(e) => setPurchasePrice(e.target.value)} placeholder="2499.00" className="h-9 text-xs" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-xs font-medium">Currency</label>

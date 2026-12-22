@@ -84,6 +84,7 @@ export class EmbeddingService {
       throw new Error('Document contains empty or oversized embedding chunks; rechunk before indexing');
     }
     const generationId = randomUUID();
+    const submitted: string[] = [];
     const deadline = AbortSignal.timeout(60_000);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     const references: DocumentEmbeddings['chunks'] = [];
@@ -118,6 +119,7 @@ export class EmbeddingService {
             return [{ chunk, id, values, metadata: this.createPineconeMetadata(chunk, document, organizationNamespace) }];
           });
           signal.throwIfAborted();
+          submitted.push(...ready.map(item => item.id));
           if (ready.length) await index.upsert(ready.map(({ id, values, metadata }) => ({ id, values, metadata })));
           signal.throwIfAborted();
           for (const { chunk, id } of ready) {
@@ -147,7 +149,10 @@ export class EmbeddingService {
       totalChunks: chunks.length, lastProcessed: new Date().toISOString(), failedChunkIds,
       state: failedChunkIds.length ? 'partial' : 'complete',
     };
-    if (generation.state === 'partial') throw new IncompleteEmbeddingError(generation);
+    if (generation.state === 'partial') {
+      await discardUnpublishedVectors(organizationNamespace, submitted);
+      throw new IncompleteEmbeddingError(generation);
+    }
     return generation;
   }
 
@@ -205,10 +210,6 @@ export class EmbeddingService {
     documentId: string,
     organizationId: string
   ): Promise<void> {
-    console.log(
-      `🗑️ Deleting embeddings for document ${documentId} in organization ${organizationId}`
-    )
-
     const pineconeKey = process.env.PINECONE_API_KEY || ''
     const isPineconeConfigured = Boolean(
       pineconeKey &&
@@ -235,3 +236,17 @@ export class EmbeddingService {
 
 // Default embedding service instance
 export const defaultEmbeddingService = new EmbeddingService()
+
+// Only pass IDs from the current generation. A document-wide delete could
+// erase a concurrent successful run. Use a separate timeout after an abort.
+export async function discardUnpublishedVectors(namespace: string, ids: string[]) {
+  if (!namespace || !ids.length) return;
+  try {
+    const index = getPinecone(AbortSignal.timeout(8000)).index(process.env.PINECONE_INDEX_NAME!).namespace(namespace);
+    for (let offset = 0; offset < ids.length; offset += 500) {
+      await index.deleteMany(ids.slice(offset, offset + 500));
+    }
+  } catch {
+    console.warn('Vector cleanup incomplete', { count: ids.length });
+  }
+}

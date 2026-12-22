@@ -4,7 +4,7 @@
 
 Baseline main at 7f3e04e with existing staged route, provisioning and auth changes plus unstaged lockfile, search, settings, assistant, audit, reminder and proxy edits. Audit the working tree. Preserve the index. Checkpoints are files under this directory.
 
-Read the engineering plan, execution state, feature and release records, package scripts, build/test configuration and migration harness. Previous Loop 16 is blocked for hosted readiness. A subsequent configured database repair is historical evidence of drift. The existing locally configured database and upload directory may contain user data.
+Read the engineering plan, execution state, feature and release records, package scripts, build/test configuration and migration harness. The earlier release is blocked for hosted readiness. A subsequent configured database repair is historical evidence of drift. The existing locally configured database and upload directory may contain user data.
 
 Next: inventory tracked files, trace real entry points through workers and persistence, compare results from isolated gates, then research alternatives and write product decisions and the handoff.
 

@@ -100,7 +100,7 @@ export function ImportantDatesPanel({
   const [isRecurring, setIsRecurring] = React.useState(false)
   const [recurrenceRule, setRecurrenceRule] = React.useState('ANNUAL')
   const [inAppNotify, setInAppNotify] = React.useState(true)
-  const [emailNotify, setEmailNotify] = React.useState(true)
+  const [emailNotify, setEmailNotify] = React.useState(false)
   const [relatedKind, setRelatedKind] = React.useState<RelatedKind>('NONE')
   const [relatedId, setRelatedId] = React.useState('')
   const [documentIds, setDocumentIds] = React.useState<string[]>([])
@@ -221,7 +221,7 @@ export function ImportantDatesPanel({
     setIsRecurring(false)
     setRecurrenceRule('ANNUAL')
     setInAppNotify(true)
-    setEmailNotify(true)
+    setEmailNotify(false)
     setRelatedKind('NONE')
     setRelatedId('')
     setDocumentIds([])
@@ -241,7 +241,7 @@ export function ImportantDatesPanel({
     setIsRecurring(Boolean(item.isRecurring))
     setRecurrenceRule(item.recurrenceRule || 'ANNUAL')
     setInAppNotify(item.reminderChannels?.inApp !== false)
-    setEmailNotify(item.reminderChannels?.email !== false)
+    setEmailNotify(item.reminderChannels?.email === true)
     if (item.subscriptionId) {
       setRelatedKind('SUBSCRIPTION')
       setRelatedId(item.subscriptionId)
@@ -290,7 +290,7 @@ export function ImportantDatesPanel({
     try {
       const payload = {
         title: title.trim(),
-        dueDate,
+        dueDate: editing && toDateInputValue(editing.dueDate) === dueDate ? editing.dueDate : dueDate,
         description: description.trim() || null,
         category,
         status,
@@ -596,7 +596,7 @@ export function ImportantDatesPanel({
                   label: 'Notification Channels',
                   value: [
                     selected.reminderChannels?.inApp !== false ? 'In-App' : null,
-                    selected.reminderChannels?.email !== false ? 'Email' : null,
+                    selected.reminderChannels?.email === true ? 'Email' : null,
                   ]
                     .filter(Boolean)
                     .join(', ') || 'In-App',

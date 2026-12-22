@@ -1,5 +1,6 @@
 'use client';
 
+import { deadlineLabel } from '@/lib/reminders/calendar';
 import * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -16,9 +17,11 @@ import {
   CATEGORY_BADGE_STYLE,
   PRIORITY_BADGE_STYLE,
   formatUrgencyText,
+  isClosedReminder,
 } from './types';
 
 interface TimelineViewProps {
+  timeZone?: string | null;
   items: ReminderItem[];
   onSelectReminder: (item: ReminderItem) => void;
   onComplete: (item: ReminderItem) => void;
@@ -32,6 +35,7 @@ interface TimelineSection {
 }
 
 export function TimelineView({
+  timeZone,
   items,
   onSelectReminder,
   onComplete,
@@ -39,48 +43,39 @@ export function TimelineView({
 }: TimelineViewProps) {
   // Partition items into chronological sections
   const sections: TimelineSection[] = React.useMemo(() => {
-    const now = new Date();
-    const todayStr = now.toISOString().split('T')[0];
-
-    const tomorrow = new Date(now);
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const tomorrowStr = tomorrow.toISOString().split('T')[0];
-
-    const in7Days = new Date(now);
-    in7Days.setDate(in7Days.getDate() + 7);
-
-    const in30Days = new Date(now);
-    in30Days.setDate(in30Days.getDate() + 30);
-
     const overdueList: ReminderItem[] = [];
     const todayList: ReminderItem[] = [];
     const tomorrowList: ReminderItem[] = [];
     const thisWeekList: ReminderItem[] = [];
     const nextMonthList: ReminderItem[] = [];
     const futureList: ReminderItem[] = [];
+    const snoozedList: ReminderItem[] = [];
     const completedList: ReminderItem[] = [];
 
     // Sort chronologically ascending
     const sorted = [...items].sort((a, b) => new Date(a.dueDate).getTime() - new Date(b.dueDate).getTime());
 
     for (const item of sorted) {
-      if (item.status === 'COMPLETED' || item.status === 'DISMISSED') {
+      if (isClosedReminder(item)) {
         completedList.push(item);
         continue;
       }
 
-      const due = new Date(item.dueDate);
-      const dateStr = due.toISOString().split('T')[0];
+      if (item.isSnoozed) {
+        snoozedList.push(item);
+        continue;
+      }
+      const days = item.daysUntilDue;
 
-      if (due < now && dateStr !== todayStr) {
+      if (item.isOverdue) {
         overdueList.push(item);
-      } else if (dateStr === todayStr) {
+      } else if (days === 0) {
         todayList.push(item);
-      } else if (dateStr === tomorrowStr) {
+      } else if (days === 1) {
         tomorrowList.push(item);
-      } else if (due <= in7Days) {
+      } else if (days <= 7) {
         thisWeekList.push(item);
-      } else if (due <= in30Days) {
+      } else if (days <= 30) {
         nextMonthList.push(item);
       } else {
         futureList.push(item);
@@ -130,9 +125,16 @@ export function TimelineView({
         items: futureList,
       });
     }
+    if (snoozedList.length) {
+      sec.push({
+        title: 'Snoozed',
+        badgeStyle: 'bg-muted text-muted-foreground border-border',
+        items: snoozedList,
+      });
+    }
     if (completedList.length > 0) {
       sec.push({
-        title: 'Completed Milestones',
+        title: 'Completed or dismissed',
         badgeStyle: 'bg-stone-100 text-stone-500 border-stone-200',
         items: completedList,
       });
@@ -166,7 +168,8 @@ export function TimelineView({
             {section.items.map((item) => {
               const catStyle = CATEGORY_BADGE_STYLE[item.category] || CATEGORY_BADGE_STYLE.CUSTOM;
               const prioStyle = PRIORITY_BADGE_STYLE[item.priority] || PRIORITY_BADGE_STYLE.MEDIUM;
-              const formattedDate = new Date(item.dueDate).toLocaleDateString('en-US', {
+              const formattedDate = deadlineLabel(new Date(item.dueDate), timeZone).toLocaleDateString('en-US', {
+                timeZone: 'UTC',
                 weekday: 'short',
                 month: 'short',
                 day: 'numeric',
@@ -182,7 +185,7 @@ export function TimelineView({
                     className={`absolute -left-[23px] sm:-left-[23px] top-5 size-3.5 rounded-full border-2 border-white shadow-sm ${
                       item.isOverdue
                         ? 'bg-red-500'
-                        : item.status === 'COMPLETED'
+                        : isClosedReminder(item)
                         ? 'bg-stone-400'
                         : 'bg-forest'
                     }`}
@@ -244,7 +247,7 @@ export function TimelineView({
 
                     {/* Action buttons */}
                     <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-                      {item.status !== 'COMPLETED' && (
+                      {!isClosedReminder(item) && (
                         <>
                           <Button
                             type="button"

@@ -11,7 +11,7 @@ import { PineconeMetadata } from './embedding-service'
 import { prisma } from '@/lib/prisma'
 import type { DocumentEmbeddings } from '@/types/documents'
 import { activeEvidence } from '@/lib/documents/policy-versions'
-import { loadCurrentEvidence } from '@/lib/documents/vault-evidence-source'
+import { loadCurrentEvidence, readableExtraction } from '@/lib/documents/vault-evidence-source'
 import { makeEvidenceSpan } from '../vault-evidence'
 import { VectorSearchCache, defaultVectorSearchCache } from './vector-search-cache'
 import { HybridSearchService, defaultHybridSearchService, HybridSearchOptions, HybridSearchResult } from './hybrid-search'
@@ -246,7 +246,7 @@ export class VectorSearchService {
       },
     })
     const rows = new Map(documents.map(document => [document.id, document]))
-    const sources = new Map((await loadCurrentEvidence(filters.organizationId, documents)).map(source => [source.id, source]))
+    const sources = new Map((await loadCurrentEvidence(filters.organizationId, documents.filter(readableExtraction))).map(source => [source.id, source]))
     return results.flatMap(result => {
       const document = rows.get(result.documentId)
       const source = sources.get(result.documentId)

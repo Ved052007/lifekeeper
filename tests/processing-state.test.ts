@@ -53,3 +53,12 @@ test('current results preserve latest event history supplied to the transform', 
   expect(processingSnapshot(saved).events[0]).toEqual(processing.events[0]);
   expect(processingSnapshot(saved).currentStatus).toBe('COMPLETED');
 });
+
+test('invalid legacy status falls back safely and history migrates without mutating input', () => {
+  const legacy = { currentStatus: 42, history: [{ id: 'old' }] };
+  expect(processingSnapshot(legacy).currentStatus).toBe('PENDING');
+  const next = processingTransition(legacy, 'PROCESSING');
+  expect(next).not.toHaveProperty('history');
+  expect(next.events[0].id).toBe('old');
+  expect(legacy.history).toEqual([{ id: 'old' }]);
+});

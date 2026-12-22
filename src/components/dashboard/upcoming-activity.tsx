@@ -1,5 +1,6 @@
 "use client"
 
+import { daysToDeadline, deadlineLabel, deadlinePassed } from '@/lib/reminders/calendar';
 import * as React from "react"
 import Link from "next/link"
 import {
@@ -28,6 +29,7 @@ export interface UpcomingActivityItem {
   description?: string
   category: string
   dueDate: string
+  timeZone?: string | null
   priority?: string
   status?: string
   documentName?: string | null
@@ -60,11 +62,12 @@ export function UpcomingActivity({
     }
   }
 
-  const formatDueDiff = (dateStr: string) => {
+  const formatDueDiff = (dateStr: string, timeZone?: string | null) => {
     const due = new Date(dateStr)
     const now = new Date()
-    const diffDays = Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
+    const diffDays = daysToDeadline(due, now, timeZone)
 
+    if (diffDays === 0 && deadlinePassed(due, now, timeZone)) return { label: "Overdue", isUrgent: true }
     if (diffDays < 0) return { label: `${Math.abs(diffDays)}d overdue`, isUrgent: true }
     if (diffDays === 0) return { label: "Due today", isUrgent: true }
     if (diffDays === 1) return { label: "Due tomorrow", isUrgent: true }
@@ -149,8 +152,9 @@ export function UpcomingActivity({
           <div className="divide-y divide-border/60 -mx-5 -my-2">
             {items.map((item) => {
               const Icon = getCategoryIcon(item.category)
-              const diff = formatDueDiff(item.dueDate)
-              const formattedDate = new Date(item.dueDate).toLocaleDateString("en-US", {
+              const diff = formatDueDiff(item.dueDate, item.timeZone)
+              const formattedDate = deadlineLabel(new Date(item.dueDate), item.timeZone).toLocaleDateString("en-US", {
+                timeZone: 'UTC',
                 month: "short",
                 day: "numeric",
                 year: "numeric",

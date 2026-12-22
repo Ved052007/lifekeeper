@@ -39,3 +39,25 @@ test('an empty probe result cannot report a healthy database', async () => {
   query.mockResolvedValue([])
   expect((await GET()).status).toBe(503)
 })
+
+test('a stalled probe returns a traceable 503 and a later request can recover', async () => {
+  jest.useFakeTimers()
+  const log = jest.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    query.mockReturnValueOnce(new Promise(() => {})).mockResolvedValueOnce([{ ready: 1 }])
+    const pending = GET()
+    await jest.advanceTimersByTimeAsync(3000)
+    const response = await pending
+    expect(response.status).toBe(503)
+    const requestId = response.headers.get('x-request-id')
+    expect(requestId).toBeTruthy()
+    expect(log).toHaveBeenCalledWith('Database readiness probe failed', { requestId, outcome: 'timeout' })
+    const recovered = await HEAD()
+    expect(recovered.status).toBe(200)
+    expect(recovered.headers.get('x-request-id')).not.toBe(requestId)
+    expect(jest.getTimerCount()).toBe(0)
+  } finally {
+    log.mockRestore()
+    jest.useRealTimers()
+  }
+})

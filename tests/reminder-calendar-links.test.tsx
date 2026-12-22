@@ -1,9 +1,11 @@
 /** @jest-environment jsdom */
 import '@testing-library/jest-dom';
+import { NotificationPreferencesDialog } from '@/components/reminders/notification-preferences-dialog';
 import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { CreateEditReminderDialog } from '@/components/reminders/create-edit-reminder-dialog';
+import { TimelineView } from '@/components/reminders/timeline-view';
 import type { ReminderItem } from '@/components/reminders/types';
 import { RemindersDashboard } from '@/components/reminders/reminders-dashboard';
 import type { RecordsSummaryData } from '@/components/records/types';
@@ -24,7 +26,7 @@ jest.mock('@/components/reminders/reminder-detail-drawer', () => ({
 function dashboard(query = '') {
   window.history.replaceState(null, '', '/reminders' + query);
   const request = jest.fn().mockResolvedValue({
-    ok: true, json: async () => ({ items: [], item: { title: 'Linked reminder' } }),
+    ok: true, json: async () => ({ count: 0, items: [], item: { title: 'Linked reminder' } }),
   });
   global.fetch = request;
   render(<QueryClientProvider client={new QueryClient()}>
@@ -38,6 +40,33 @@ test.each(['record', 'id'])('opens and clears the %s link without removing other
   fireEvent.click(await screen.findByText('Linked reminder'));
   expect(request).toHaveBeenCalledWith('/api/v1/reminders/abc', expect.anything());
   expect(window.location.search).toBe('?view=all');
+});
+
+test('reminders after the first 50 remain reachable without rescanning suggestions', async () => {
+  const request = dashboard();
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/api/v1/reminders/suggestions', expect.objectContaining({ signal: expect.any(AbortSignal) })));
+  request.mockResolvedValue({ ok: true, json: async () => ({
+    items: [{ id: 'last', title: 'Page two', dueDate: '2032-03-01T00:00:00Z', status: 'UPCOMING', category: 'CUSTOM', priority: 'HIGH' }],
+    pagination: { total: 51, totalPages: 2 },
+  }) });
+  fireEvent.click(screen.getByRole('button', { name: 'Calendar' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
+  expect(await screen.findByText('Showing 51–51 of 51 reminders')).toBeInTheDocument();
+  expect(request.mock.calls.some(([url]) => url.includes('page=2'))).toBe(true);
+  expect(request.mock.calls.filter(([url]) => url.endsWith('/suggestions'))).toHaveLength(1);
+});
+
+test('suggestion lookup failures offer retry instead of reporting an empty result', async () => {
+  const request = jest.fn().mockImplementation(async (url: string) => url.endsWith('/suggestions')
+    ? { ok: false } : { ok: true, json: async () => ({ items: [] }) });
+  global.fetch = request;
+  render(<QueryClientProvider client={new QueryClient()}>
+    <RemindersDashboard summary={{} as RecordsSummaryData} onRefreshSummary={jest.fn()} />
+  </QueryClientProvider>);
+  const retry = await screen.findByRole('button', { name: /Suggestions unavailable/ });
+  request.mockResolvedValue({ ok: true, json: async () => ({ count: 3 }) });
+  fireEvent.click(retry);
+  expect(await screen.findByRole('button', { name: /AI Suggestions 3/ })).toBeInTheDocument();
 });
 
 test('calendar creation keeps the chosen day and submits only supported alerts', async () => {
@@ -89,4 +118,47 @@ test('editing clears visible links without replacing hidden links or delivery pr
   expect(payload).toMatchObject({ dueDate: reminder.dueDate, description: null, billId: null, documentId: null });
   expect(payload).not.toHaveProperty('assetId');
   expect(payload.channels).toEqual({ inApp: true });
+});
+
+test('preference read failure cannot overwrite saved settings with defaults', async () => {
+  global.fetch = jest.fn().mockResolvedValue({ ok: false });
+  render(<NotificationPreferencesDialog open onOpenChange={jest.fn()} />);
+  expect(await screen.findByText(/Could not load settings/)).toBeInTheDocument();
+  const save = screen.getByRole('button', { name: 'Save Settings' });
+  expect(save).toBeDisabled();
+  fireEvent.click(save);
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+});
+
+test('timeline separates snoozed dates and offers no active controls for dismissed reminders', () => {
+  const item = {
+    id: 'one', title: 'Past bill', category: 'CUSTOM', status: 'DISMISSED', dueDate: '2020-01-01',
+  } as ReminderItem;
+  const props = { onSelectReminder: jest.fn(), onComplete: jest.fn(), onSnooze: jest.fn() };
+  const { rerender } = render(<TimelineView {...props} items={[item]} />);
+  expect(screen.getByText('Dismissed')).toBeVisible();
+  expect(screen.queryByRole('button', { name: /complete|snooze/i })).toBeNull();
+  rerender(<TimelineView {...props} items={[{ ...item, status: 'UPCOMING', isSnoozed: true, snoozedUntil: '2099-01-01' }]} />);
+  expect(screen.getByText('Snoozed (1)')).toBeVisible();
+  expect(screen.queryByText(/Overdue Deadlines/)).toBeNull();
+});
+
+test('a timed deadline uses the account day for display and retains the instant after an unrelated edit', async () => {
+  const item = { id: 'timed', title: 'Renewal', category: 'CUSTOM', status: 'UPCOMING',
+    dueDate: '2032-03-01T01:00:00.000Z', daysUntilDue: 1 } as ReminderItem;
+  const zone = 'America/Los_Angeles';
+  const request = jest.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  global.fetch = request;
+  const saved = jest.fn();
+  const { unmount } = render(<TimelineView timeZone={zone} items={[item]} onComplete={jest.fn()}
+    onSnooze={jest.fn()} onSelectReminder={jest.fn()} />);
+  expect(screen.getByText(/Feb 29/)).toBeVisible();
+  unmount();
+  render(<CreateEditReminderDialog open reminder={item} timeZone={zone}
+    onOpenChange={jest.fn()} onSaved={saved} />);
+  expect(document.querySelector('input[type="date"]')).toHaveValue('2032-02-29');
+  fireEvent.change(screen.getByDisplayValue('Renewal'), { target: { value: 'Renamed' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+  await waitFor(() => expect(saved).toHaveBeenCalled());
+  expect(JSON.parse(request.mock.calls[0][1].body).dueDate).toBe(item.dueDate);
 });

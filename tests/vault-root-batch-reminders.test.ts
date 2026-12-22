@@ -4,6 +4,7 @@ import { confirmAssistantWrite, prepareAssistantWrite } from '@/lib/ai/assistant
 
 jest.mock('@/lib/db', () => {
   const mockPrisma = {
+    $queryRaw: jest.fn(async () => []),
     user: { findFirst: jest.fn() },
     folder: { findMany: jest.fn() },
     assistantWriteIntent: {
@@ -127,11 +128,11 @@ describe('Vault Root deadline discovery & batch reminder workflows', () => {
     expect(res.pendingConfirmation?.payload.reminders).toHaveLength(2);
     expect(res.pendingConfirmation?.payload.reminders[0]).toMatchObject({
       documentId: 'doc-rand-1',
-      dueDate: '2027-01-20T09:00:00.000Z',
+      dueDate: '2027-01-20T00:00:00.000Z',
     });
     expect(res.pendingConfirmation?.payload.reminders[1]).toMatchObject({
       documentId: 'doc-rand-2',
-      dueDate: '2027-01-28T09:00:00.000Z',
+      dueDate: '2027-01-28T00:00:00.000Z',
     });
   });
 
@@ -225,4 +226,32 @@ describe('Vault Root deadline discovery & batch reminder workflows', () => {
     expect(confirmed.citations).toHaveLength(2);
     expect(confirmed.message).toContain('Created 2 reminder(s)');
   });
+});
+
+test('folder follow-ups omit global spending, reminders and personal records', async () => {
+  jest.clearAllMocks();
+  (prisma.folder.findMany as jest.Mock).mockResolvedValue([{ id: 'work', name: 'Work' }]);
+  (prisma.document.findMany as jest.Mock).mockResolvedValue([]);
+  (prisma.document.count as jest.Mock).mockResolvedValue(0);
+  await LifeAssistantOrchestrator.process({ context: CTX, messages: [
+    { role: 'user', content: 'List documents in the Work folder' },
+    { role: 'user', content: 'And subscriptions due?' },
+  ] });
+  expect(prisma.document.count).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ folderId: 'work', organizationId: CTX.organizationId }),
+  }));
+  expect(prisma.personalSubscription.findMany).not.toHaveBeenCalled();
+  expect(prisma.lifeReminder.findMany).not.toHaveBeenCalled();
+  expect(prisma.personalBill.findMany).not.toHaveBeenCalled();
+});
+
+test('a partial folder name cannot resolve to the wrong scope', async () => {
+  jest.clearAllMocks();
+  (prisma.folder.findMany as jest.Mock).mockResolvedValue([{ id: 'work', name: 'Work' }]);
+  const result = await LifeAssistantOrchestrator.process({ context: CTX, messages: [
+    { role: 'user', content: 'List subscriptions in the Artwork folder' },
+  ] });
+  expect(result.modelUsed).toBe('folder-clarification');
+  expect(prisma.personalSubscription.findMany).not.toHaveBeenCalled();
+  expect(prisma.document.findMany).not.toHaveBeenCalled();
 });

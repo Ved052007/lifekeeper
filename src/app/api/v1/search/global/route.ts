@@ -1,3 +1,5 @@
+import { deadlineLabel } from '@/lib/reminders/calendar';
+import { formatRecordCurrency } from '@/lib/records/spending';
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@clerk/nextjs/server';
 import { db } from '@/lib/db';
@@ -27,7 +29,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ success: false, error: 'Account not found' }, { status: 403 });
     }
 
-    const rateLimitResult = await checkRateLimit(request, rateLimitConfigs.search, 'global-search');
+    const rateLimitResult = await checkRateLimit(request, rateLimitConfigs.search, 'global-search', user.id);
     if (!rateLimitResult.success) {
       return NextResponse.json(
         { success: false, error: 'Too many search requests. Please wait a moment.' },
@@ -57,7 +59,7 @@ export async function GET(request: NextRequest) {
         where: {
           organizationId: orgId,
           deletedAt: null,
-          workflowStatus: { not: 'ARCHIVED' },
+          workflowStatus: { notIn: ['ARCHIVED', 'REJECTED'] },
           OR: [
             { name: { contains: q, mode: 'insensitive' } },
             { summary: { contains: q, mode: 'insensitive' } },
@@ -72,7 +74,6 @@ export async function GET(request: NextRequest) {
           summary: true,
           description: true,
           extractedText: true,
-          mimeType: true,
           updatedAt: true,
         },
         take: limit,
@@ -87,6 +88,7 @@ export async function GET(request: NextRequest) {
             { notes: { contains: q, mode: 'insensitive' } },
           ],
         },
+        select: { id: true, updatedAt: true, name: true, provider: true, price: true, currency: true, billingFrequency: true, status: true },
         take: limit,
         orderBy: { updatedAt: 'desc' },
       }),
@@ -98,6 +100,7 @@ export async function GET(request: NextRequest) {
             { notes: { contains: q, mode: 'insensitive' } },
           ],
         },
+        select: { id: true, updatedAt: true, provider: true, amount: true, currency: true, dueDate: true, paymentStatus: true },
         take: limit,
         orderBy: { dueDate: 'asc' },
       }),
@@ -110,6 +113,7 @@ export async function GET(request: NextRequest) {
             { notes: { contains: q, mode: 'insensitive' } },
           ],
         },
+        select: { id: true, updatedAt: true, product: true, manufacturer: true, expirationDate: true, warrantyDuration: true },
         take: limit,
         orderBy: { expirationDate: 'asc' },
       }),
@@ -123,6 +127,7 @@ export async function GET(request: NextRequest) {
             { notes: { contains: q, mode: 'insensitive' } },
           ],
         },
+        select: { id: true, updatedAt: true, name: true, category: true, purchasePrice: true, currency: true, identifier: true },
         take: limit,
         orderBy: { updatedAt: 'desc' },
       }),
@@ -134,6 +139,7 @@ export async function GET(request: NextRequest) {
             { description: { contains: q, mode: 'insensitive' } },
           ],
         },
+        select: { id: true, updatedAt: true, title: true, category: true, dueDate: true, priority: true, status: true },
         take: limit,
         orderBy: { dueDate: 'asc' },
       }),
@@ -144,14 +150,16 @@ export async function GET(request: NextRequest) {
     // Format documents
     for (const doc of docs) {
       let snippet = doc.summary || doc.description || '';
-      if (doc.extractedText && (!snippet || words.length > 0)) {
+      if (doc.extractedText && words.length > 0) {
         const text = doc.extractedText;
         if (!text.startsWith('%PDF-') && !text.includes('obj<</')) {
           let bestPos = -1;
+          const folded = text.toLowerCase();
           for (const w of words) {
-            const pos = text.toLowerCase().indexOf(w);
+            const pos = folded.indexOf(w);
             if (pos !== -1 && (bestPos === -1 || pos < bestPos)) {
               bestPos = pos;
+              if (pos === 0) break;
             }
           }
           if (bestPos !== -1) {
@@ -167,7 +175,7 @@ export async function GET(request: NextRequest) {
         title: doc.name,
         category: 'Documents',
         snippet: snippet || 'Encrypted document stored in vault',
-        href: `/documents/${doc.id}`,
+        href: `/documents/${encodeURIComponent(doc.id)}`,
         type: 'document',
         updatedAt: doc.updatedAt.toISOString(),
       });
@@ -179,8 +187,8 @@ export async function GET(request: NextRequest) {
         id: sub.id,
         title: sub.name,
         category: 'Subscriptions',
-        snippet: `${sub.provider} • $${sub.price.toFixed(2)} ${sub.currency} / ${sub.billingFrequency.toLowerCase()} • Status: ${sub.status}`,
-        href: `/records?type=subscription&id=${sub.id}`,
+        snippet: `${sub.provider} • ${formatRecordCurrency(sub.price, sub.currency)} / ${sub.billingFrequency.toLowerCase()} • Status: ${sub.status}`,
+        href: `/records?tab=subscriptions&record=${encodeURIComponent(sub.id)}`,
         type: 'subscription',
         updatedAt: sub.updatedAt.toISOString(),
       });
@@ -192,8 +200,8 @@ export async function GET(request: NextRequest) {
         id: bill.id,
         title: `${bill.provider} Bill`,
         category: 'Bills',
-        snippet: `$${bill.amount.toFixed(2)} ${bill.currency} • Due ${bill.dueDate.toLocaleDateString()} • ${bill.paymentStatus}`,
-        href: `/records?type=bill&id=${bill.id}`,
+        snippet: `${formatRecordCurrency(bill.amount, bill.currency)} • Due ${bill.dueDate.toLocaleDateString(undefined, { timeZone: 'UTC' })} • ${bill.paymentStatus}`,
+        href: `/records?tab=bills&record=${encodeURIComponent(bill.id)}`,
         type: 'bill',
         updatedAt: bill.updatedAt.toISOString(),
       });
@@ -201,13 +209,13 @@ export async function GET(request: NextRequest) {
 
     // Format warranties
     for (const war of warranties) {
-      const exp = war.expirationDate ? `Expires ${war.expirationDate.toLocaleDateString()}` : war.warrantyDuration || 'Active';
+      const exp = war.expirationDate ? `Expires ${war.expirationDate.toLocaleDateString(undefined, { timeZone: 'UTC' })}` : war.warrantyDuration || 'Active';
       results.push({
         id: war.id,
         title: `${war.product} Warranty`,
         category: 'Warranties',
         snippet: `${war.manufacturer || 'Manufacturer'} • ${exp}`,
-        href: `/records?type=warranty&id=${war.id}`,
+        href: `/records?tab=warranties&record=${encodeURIComponent(war.id)}`,
         type: 'warranty',
         updatedAt: war.updatedAt.toISOString(),
       });
@@ -215,13 +223,13 @@ export async function GET(request: NextRequest) {
 
     // Format assets
     for (const asset of assets) {
-      const priceStr = asset.purchasePrice ? `$${asset.purchasePrice.toFixed(2)} ${asset.currency}` : 'Tracked Property';
+      const priceStr = asset.purchasePrice != null ? formatRecordCurrency(asset.purchasePrice, asset.currency) : 'Tracked Property';
       results.push({
         id: asset.id,
         title: asset.name,
         category: 'Assets',
         snippet: `${asset.category} • ${priceStr}${asset.identifier ? ` • ID: ${asset.identifier}` : ''}`,
-        href: `/records?type=asset&id=${asset.id}`,
+        href: `/records?tab=assets&record=${encodeURIComponent(asset.id)}`,
         type: 'asset',
         updatedAt: asset.updatedAt.toISOString(),
       });
@@ -233,8 +241,8 @@ export async function GET(request: NextRequest) {
         id: rem.id,
         title: rem.title,
         category: 'Important Dates & Reminders',
-        snippet: `${rem.category} • Due ${rem.dueDate.toLocaleDateString()} • Priority: ${rem.priority} • Status: ${rem.status}`,
-        href: `/reminders?id=${rem.id}`,
+        snippet: `${rem.category} • Due ${deadlineLabel(rem.dueDate, user.timezone).toLocaleDateString(undefined, { timeZone: 'UTC' })} • Priority: ${rem.priority} • Status: ${rem.status}`,
+        href: `/reminders?id=${encodeURIComponent(rem.id)}`,
         type: 'reminder',
         updatedAt: rem.updatedAt.toISOString(),
       });
@@ -245,9 +253,9 @@ export async function GET(request: NextRequest) {
       query: q,
       total: results.length,
       results,
-    });
-  } catch (error: any) {
-    console.error('Global search error:', error);
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    console.error('Global search failed');
     return NextResponse.json(
       { success: false, error: 'Search failed' },
       { status: 500 }

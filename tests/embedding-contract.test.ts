@@ -11,12 +11,13 @@ jest.mock('@/lib/ai/services/pinecone-namespace-manager', () => ({ defaultNamesp
 } }));
 const generateEmbedding = jest.fn();
 const upsert = jest.fn();
+const deleteMany = jest.fn();
 const document: EmbeddingDocument = { id: 'doc-a', organizationId: 'tenant-a', name: 'Contract', documentType: 'OTHER', tags: [], extractedText: '', summary: null, content: {}, embeddings: {} };
 const chunk = (content = 'Full contract text', index = 0): DocumentChunk => ({ id: `doc-a-${index}`, chunkIndex: index, content, startChar: index * 100, endChar: index * 100 + content.length, tokenCount: 10, keywords: [] });
 beforeEach(() => {
   jest.clearAllMocks();
   (AIServiceManager.getInstance as jest.Mock).mockReturnValue({ generateEmbedding });
-  (getPinecone as jest.Mock).mockReturnValue({ index: () => ({ namespace: () => ({ upsert }) }) });
+  (getPinecone as jest.Mock).mockReturnValue({ index: () => ({ namespace: () => ({ upsert, deleteMany }) }) });
   upsert.mockResolvedValue({});
 });
 test.each([[], [[1]], [[1, NaN]], [[1, 2], [3, 4]]].map(embedding => ({ embedding })))('malformed embedding matrices never reach vector storage: %j', async ({ embedding }) => {
@@ -45,6 +46,7 @@ test('partial batch failures cannot produce a successful index', async () => {
     generation: { state: 'partial', totalChunks: 2, failedChunkIds: ['doc-a-1'] },
   });
   expect(upsert).toHaveBeenCalledTimes(1);
+  expect(deleteMany).toHaveBeenCalledWith([upsert.mock.calls[0][0][0].id]);
 });
 
 test('identical embedding inputs in separate batches retain separately addressable spans', async () => {
@@ -59,6 +61,7 @@ test('identical embedding inputs in separate batches retain separately addressab
   expect(result).toMatchObject({ state: 'complete', sourceRevision: 'capture-1' });
   expect(result.chunks.map(entry => [entry.page, entry.startChar])).toEqual([[1, 0], [2, 100]]);
   expect(result.chunks[0].vectorId).not.toBe(result.chunks[1].vectorId);
+  expect(deleteMany).not.toHaveBeenCalled();
 });
 
 test('deadline aborts the provider operation and records unindexed spans', async () => {

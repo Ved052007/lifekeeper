@@ -8,7 +8,7 @@ import { guardDocumentMutation } from '@/lib/security/document-route-guard';
 import { guardUsage } from '@/lib/billing/usage-guard';
 import { UsageType } from '@/lib/usage-tracking';
 import { validateFile, getEffectiveMimeType } from '@/lib/file-validation';
-import { processingSnapshot, processingTransition, processingTransaction, updateProcessingState, ProcessingConflictError } from '@/lib/documents/processing-state';
+import { processingJson, processingSnapshot, processingTransition, processingTransaction, updateProcessingState, ProcessingConflictError } from '@/lib/documents/processing-state';
 import { serializeDocument } from '@/lib/documents/document-response';
 
 /** Attach a private file to an editor-created document and queue durable extraction. */
@@ -42,7 +42,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const updated = await processingTransaction(prisma, async tx => {
       const current = await tx.document.findFirst({ where: { id, organizationId: user.organizationId, deletedAt: null } });
       if (!current || current.filePath !== document.filePath || ['PROCESSING', 'QUEUED', 'VECTORIZING'].includes(processingSnapshot(current.processing).currentStatus)) throw new ProcessingConflictError('Document changed while the file was uploading');
-      return tx.document.update({ where: { id, organizationId: user.organizationId, deletedAt: null }, data: { filePath: stagedPath, mimeType: getEffectiveMimeType(validation), size: file.size, lastModified: new Date(), processing: processingTransition(current.processing, 'QUEUED') } });
+      return tx.document.update({ where: { id, organizationId: user.organizationId, deletedAt: null }, data: { filePath: stagedPath, mimeType: getEffectiveMimeType(validation), size: file.size, lastModified: new Date(), processing: processingJson(processingTransition(current.processing, 'QUEUED')) } });
     });
     attached = true;
     const runId = processingSnapshot(updated.processing).runId;
