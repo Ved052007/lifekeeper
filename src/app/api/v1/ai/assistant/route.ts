@@ -15,6 +15,8 @@ import type { AssistantMessage } from '@/lib/ai/assistant/types';
 
 const privateHeaders = { 'Cache-Control': 'private, no-store' };
 
+export const maxDuration = 60;
+
 function reply(body: object, status = 200) {
   return NextResponse.json(body, { status, headers: privateHeaders });
 }
@@ -58,14 +60,18 @@ async function interruptible<T>(signal: AbortSignal, read: () => PromiseLike<T>)
 }
 
 async function handleAssistant(request: NextRequest, requestId: string) {
+  const started = performance.now();
+  let stage = 'init';
+  const timeoutSignal = AbortSignal.timeout(45_000);
+  const signal = AbortSignal.any([request.signal, timeoutSignal]);
   try {
-    const started = performance.now();
-    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]);
+    stage = 'auth';
     const { userId } = await interruptible(signal, () => auth());
     if (!userId) {
       return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 });
     }
 
+    stage = 'user';
     const user = await interruptible(signal, () => db.user.findUnique({
       where: { clerkId: userId, deletedAt: null, organization: { deletedAt: null } },
       select: { id: true, organizationId: true, role: true, timezone: true, deletedAt: true, organization: { select: { deletedAt: true, planType: true } } },
@@ -75,6 +81,7 @@ async function handleAssistant(request: NextRequest, requestId: string) {
       return NextResponse.json({ success: false, error: 'User account not found' }, { status: 403 });
     }
 
+    stage = 'rate_limit';
     const rateLimit = await interruptible(signal, () => checkRateLimit(request, rateLimitConfigs.ai, 'ai-assistant', user.id));
     if (!rateLimit.success) {
       return NextResponse.json(
@@ -83,6 +90,7 @@ async function handleAssistant(request: NextRequest, requestId: string) {
       );
     }
 
+    stage = 'body';
     const body = await interruptible(signal, () => readBoundedJson(request, 3 * 1024 * 1024, signal));
     signal.throwIfAborted();
     const context = {
@@ -93,6 +101,7 @@ async function handleAssistant(request: NextRequest, requestId: string) {
     };
 
     if (body && typeof body === 'object' && 'action' in body) {
+      stage = 'intent';
       if (!canWriteRecords(user.role)) return reply({ success: false, error: 'Write permission required' }, 403);
       const parsed = assistantIntentRequest.safeParse(body);
       if (!parsed.success) return reply({ success: false, error: 'Review the action again before confirming it.' }, 400);
@@ -123,22 +132,26 @@ async function handleAssistant(request: NextRequest, requestId: string) {
       return reply({ success: false, error: 'Invalid chat message payload.' }, 400);
     }
 
+    stage = 'usage_guard';
     const usageError = await interruptible(signal, () => guardUsage(user.organizationId, UsageType.AI_QUERY, 1, {
       fallbackPlanType: user.organization?.planType,
     }));
     if (usageError) return usageError;
 
     const { messages, conversationId, documentId } = parsedChat.data;
+    stage = 'history';
     const where = conversationId ? { id: conversationId, organizationId: user.organizationId, userId: user.id } : null;
     const existing = where ? await interruptible(signal, () =>
       db.conversation.findFirst({ where, select: { messages: true, revision: true } })) : null;
     if (where && !existing) return reply({ success: false, error: 'Conversation unavailable.' }, 404);
+    stage = 'orchestrator';
     const orchestratorResult = await interruptible(signal, () => LifeAssistantOrchestrator.process({
       messages: messages.slice(-10), timeZone: user.timezone, context, signal, documentId,
     }));
     signal.throwIfAborted();
 
     // Track AI query usage (1 query per turn)
+    stage = 'usage_track';
     await UsageTrackingService.trackAIQueryUsage(
       user.organizationId,
       1,
@@ -162,6 +175,7 @@ async function handleAssistant(request: NextRequest, requestId: string) {
     let saved = false;
     let targetConversationId = conversationId;
     const turn = [messages[messages.length - 1], assistantMsg];
+    stage = 'save';
     try {
       if (where) {
         if (existing && Array.isArray(existing.messages)) {
@@ -202,9 +216,23 @@ async function handleAssistant(request: NextRequest, requestId: string) {
     });
   } catch (error: unknown) {
     // AbortSignal can throw a DOMException created in another realm.
-    if (request.signal.aborted || (error && typeof error === 'object' && 'name' in error &&
-      (error.name === 'TimeoutError' || error.name === 'AbortError'))) {
-      return reply({ success: false, error: 'The assistant request was interrupted. Please retry.' }, 504);
+    const errorName = error && typeof error === 'object' && 'name' in error ? String(error.name) : undefined;
+    const timedOut = timeoutSignal.aborted || errorName === 'TimeoutError';
+    if (request.signal.aborted || timedOut || errorName === 'AbortError') {
+      console.warn('assistant.interrupted', {
+        requestId,
+        stage,
+        elapsedMs: Math.round(performance.now() - started),
+        timedOut,
+        clientAborted: request.signal.aborted,
+        errorName,
+      });
+      return reply({
+        success: false,
+        error: timedOut
+          ? 'The assistant request timed out. Please retry.'
+          : 'The assistant request was interrupted. Please retry.',
+      }, 504);
     }
     if (error instanceof AssistantIntentError || error instanceof RequestBodyError) {
       return reply({ success: false, error: error.message }, error.status);

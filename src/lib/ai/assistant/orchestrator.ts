@@ -104,10 +104,14 @@ export class LifeAssistantOrchestrator {
     const previous = messages.filter(m => m.role === 'user').at(-2)?.content;
     const followUp = previous && /^(?:and |what about |how about |when does it |what is its )/i.test(lastUserMessage);
     let folderScope;
+    let question: string;
     try {
       folderScope = await resolveRequestedFolderScope(lastUserMessage, context);
-      if (followUp && previous && !folderScope.isScoped) {
-        folderScope = await resolveRequestedFolderScope(previous, context);
+      question = folderScope.searchQuery;
+      if (followUp && previous) {
+        const prior = await resolveRequestedFolderScope(previous, context);
+        if (!folderScope.isScoped) folderScope = prior;
+        question = (question + ' ' + prior.searchQuery.slice(0, 300)).trim().slice(0, 10000);
       }
     } catch {
       signal?.throwIfAborted();
@@ -115,8 +119,6 @@ export class LifeAssistantOrchestrator {
         citations: [], linkedRecords: [], toolActivities, modelUsed: 'folder-clarification' };
     }
     const scoped = Boolean(input.documentId) || folderScope.isScoped;
-    const question = followUp && previous
-      ? (lastUserMessage + ' ' + previous.slice(0, 300)).slice(0, 10000) : lastUserMessage;
     signal?.throwIfAborted();
 
     if (!scoped && /^(?:(?:what|which|list|show|find)(?: me)? )?(?:my |all )?bills? (?:are |is )?due next week[?.!]*$/i.test(lastUserMessage.trim())) {
@@ -135,17 +137,50 @@ export class LifeAssistantOrchestrator {
       }
     }
 
-    // A. Subscriptions & Spending
-    if (!scoped && (
+    // Run independent read-only lookups concurrently so remote database latency does not stack.
+    const wantsSpending = !scoped && (
       qLower.includes('subscription') ||
       qLower.includes('spend') ||
       /\b(?:monthly|annual) (?:spend|costs?|expenses?)\b/.test(qLower) ||
       qLower.includes('duplicate') ||
       qLower.includes('recurring')
-    )) {
+    );
+    const wantsReminders = !scoped && (
+      qLower.includes('bill') ||
+      qLower.includes('due') ||
+      qLower.includes('remind') ||
+      qLower.includes('upcoming') ||
+      qLower.includes('next week') ||
+      qLower.includes('deadline') ||
+      qLower.includes('overdue')
+    );
+    const wantsDeadlineDiscovery = /\b(reminders?|dues?|deadlines?|expir(?:e|es|ing|ation)|renew(?:al|s)?)\b/i.test(qLower) &&
+      !/\b(completed|dismissed|snoozed)\b/.test(qLower);
+    const subscriptionQuery = /\b(subscriptions?|recurring)\b/.test(qLower);
+    const wantsInventory = /\b(how many|count|list|all)\b/.test(qLower) &&
+      /\b(documents?|files?|vault|folder|uploaded)\b/.test(qLower);
+    const needsCatalog = wantsInventory || subscriptionQuery || wantsDeadlineDiscovery;
+    const reminderStatus = /\bdismissed\b/.test(qLower) ? 'DISMISSED' : /\bsnoozed\b/.test(qLower) ? 'SNOOZED' : /\bcompleted\b/.test(qLower) ? 'COMPLETED'
+      : /\boverdue\b/.test(qLower) && !qLower.includes('upcoming') ? 'OVERDUE'
+      : qLower.includes('upcoming') && !qLower.includes('overdue') ? 'UPCOMING' : 'all';
+
+    signal?.throwIfAborted();
+    const [spendingOutcome, remindersOutcome, recordsOutcome, lookup, inventory] = await Promise.allSettled([
+      wantsSpending ? executeCalculateSubscriptionSpending({}, context) : undefined,
+      wantsReminders ? executeGetUpcomingReminders({ daysAhead: 30, status: reminderStatus }, context) : undefined,
+      !scoped ? executeSearchRecords({ type: 'all', query: lastUserMessage, limit: 10 }, context) : undefined,
+      question.trim()
+        ? executeSearchDocuments({ query: question, limit: 8, folderId: folderScope.folderId, signal, documentId: input.documentId }, context)
+        : { citations: [], notices: [] },
+      needsCatalog ? executeVaultCatalog(context, undefined, folderScope.folderId, input.documentId ? 'selected document' : folderScope.scopeLabel, signal, input.documentId) : undefined,
+    ]);
+    signal?.throwIfAborted();
+
+    // A. Subscriptions & Spending
+    if (wantsSpending) {
       const actId = `act_${Date.now()}_spend`;
-      try {
-        const spending = await executeCalculateSubscriptionSpending({}, context);
+      if (spendingOutcome.status === 'fulfilled' && spendingOutcome.value) {
+        const spending = spendingOutcome.value;
         toolActivities.push({
           id: actId,
           toolName: 'calculate_subscription_spending',
@@ -181,28 +216,16 @@ ${
           citations.push(c);
           linkedRecords.push(c);
         });
-      } catch {
+      } else {
         failed('calculate_subscription_spending', 'Subscription totals unavailable');
       }
     }
 
     // B. Reminders & Upcoming Due Dates
-    if (!scoped && (
-      qLower.includes('bill') ||
-      qLower.includes('due') ||
-      qLower.includes('remind') ||
-      qLower.includes('upcoming') ||
-      qLower.includes('next week') ||
-      qLower.includes('deadline') ||
-      qLower.includes('overdue')
-    )) {
+    if (wantsReminders) {
       const actId = `act_${Date.now()}_rem`;
-      try {
-        const status = /\bdismissed\b/.test(qLower) ? 'DISMISSED' : /\bsnoozed\b/.test(qLower) ? 'SNOOZED' : /\bcompleted\b/.test(qLower) ? 'COMPLETED'
-          : /\boverdue\b/.test(qLower) && !qLower.includes('upcoming') ? 'OVERDUE'
-          : qLower.includes('upcoming') && !qLower.includes('overdue') ? 'UPCOMING' : 'all';
-        signal?.throwIfAborted();
-        const reminders = await executeGetUpcomingReminders({ daysAhead: 30, status }, context);
+      if (remindersOutcome.status === 'fulfilled' && remindersOutcome.value) {
+        const reminders = remindersOutcome.value;
         toolActivities.push({
           id: actId,
           toolName: 'get_upcoming_reminders',
@@ -228,7 +251,7 @@ ${reminders.reminders
             linkedRecords.push(c);
           }
         });
-      } catch {
+      } else {
         gatheredRemindersContext = 'Reminder lookup unavailable. The schedule could not be verified.';
         toolActivities.push({ id: actId, toolName: 'get_upcoming_reminders', label: 'Reminder lookup unavailable',
           status: 'failed', summary: gatheredRemindersContext, timestamp: new Date().toISOString() });
@@ -236,29 +259,21 @@ ${reminders.reminders
     }
 
     // C. Personal Records (Warranties, Assets, Bills, Subscriptions)
-    const recActId = `act_${Date.now()}_rec`;
-    if (!scoped) try {
-      signal?.throwIfAborted();
-      const recordsResult = await executeSearchRecords(
-        {
-          type: 'all',
-          query: lastUserMessage,
-          limit: 10,
-        },
-        context
-      );
+    if (!scoped) {
+      const recActId = `act_${Date.now()}_rec`;
+      if (recordsOutcome.status === 'fulfilled' && recordsOutcome.value) {
+        const recordsResult = recordsOutcome.value;
+        if (recordsResult.records.length > 0) {
+          toolActivities.push({
+            id: recActId,
+            toolName: 'search_records',
+            label: 'Searched personal records database',
+            status: 'completed',
+            summary: `Found ${recordsResult.records.length} matching personal record(s)`,
+            timestamp: new Date().toISOString(),
+          });
 
-      if (recordsResult.records.length > 0) {
-        toolActivities.push({
-          id: recActId,
-          toolName: 'search_records',
-          label: 'Searched personal records database',
-          status: 'completed',
-          summary: `Found ${recordsResult.records.length} matching personal record(s)`,
-          timestamp: new Date().toISOString(),
-        });
-
-        gatheredRecordContext = `\n--- RELEVANT PERSONAL RECORDS FOUND ---
+          gatheredRecordContext = `\n--- RELEVANT PERSONAL RECORDS FOUND ---
 ${recordsResult.records
   .map(
     r =>
@@ -267,30 +282,19 @@ ${recordsResult.records
   )
   .join('\n\n')}\n`;
 
-        recordsResult.citations.forEach(c => {
-          if (!citations.some(x => x.type === 'record' && x.recordId === c.recordId)) {
-            citations.push(c);
-            linkedRecords.push(c);
-          }
-        });
+          recordsResult.citations.forEach(c => {
+            if (!citations.some(x => x.type === 'record' && x.recordId === c.recordId)) {
+              citations.push(c);
+              linkedRecords.push(c);
+            }
+          });
+        }
+      } else {
+        failed('search_records', 'Personal records unavailable');
       }
-    } catch {
-      failed('search_records', 'Personal records unavailable');
     }
 
-    signal?.throwIfAborted();
     const notices: string[] = [];
-    const wantsDeadlineDiscovery = /\b(reminders?|dues?|deadlines?|expir(?:e|es|ing|ation)|renew(?:al|s)?)\b/i.test(qLower) &&
-      !/\b(completed|dismissed|snoozed)\b/.test(qLower);
-    const subscriptionQuery = /\b(subscriptions?|recurring)\b/.test(qLower);
-    const wantsInventory = /\b(how many|count|list|all)\b/.test(qLower) &&
-      /\b(documents?|files?|vault|folder|uploaded)\b/.test(qLower);
-    const needsCatalog = wantsInventory || subscriptionQuery || wantsDeadlineDiscovery;
-    const [lookup, inventory] = await Promise.allSettled([
-      executeSearchDocuments({ query: question, limit: 8, folderId: folderScope.folderId, signal, documentId: input.documentId }, context),
-      needsCatalog ? executeVaultCatalog(context, undefined, folderScope.folderId, input.documentId ? 'selected document' : folderScope.scopeLabel, signal, input.documentId) : undefined,
-    ]);
-    signal?.throwIfAborted();
     let documents: DocumentCitation[] = [];
     let modelUsed = 'lifekeeper-grounded-engine';
     let usage: AssistantOrchestratorResult['usage'];

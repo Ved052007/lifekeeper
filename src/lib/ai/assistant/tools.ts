@@ -184,33 +184,53 @@ export interface ResolvedFolderScope {
   folderId: string | null | undefined;
   scopeLabel: string;
   isScoped: boolean;
+  searchQuery: string;
+}
+
+// Strip only the location span. "Root" can also be a topic, as in
+// "Find root canal coverage in Vault Root".
+const rootLocation = /\b(?:(?:in|from|within|under)\s+(?:(?:the|my|all)\s+)?)?(?:vault\s+roots?(?:\s+folder)?|root\s+(?:vault|folder|documents?))\b|\b(?:in|from)\s+(?:(?:the|my)\s+)?root(?=\s*(?:$|[,.?!:;]))/i;
+
+function scopedQuery(query: string, location: RegExpExecArray, folderId: string | null, scopeLabel: string): ResolvedFolderScope {
+  const before = query.slice(0, location.index).trimEnd();
+  const after = query.slice(location.index + location[0].length).replace(/^\s*[:,]?\s*/, '');
+  const searchQuery = [before, after].filter(Boolean).join(' ');
+  if (/\bfolder\b/i.test(searchQuery) || rootLocation.test(searchQuery)) {
+    throw new Error('Multiple folder locations');
+  }
+  return { folderId, scopeLabel, isScoped: true, searchQuery };
 }
 
 export async function resolveRequestedFolderScope(
   query: string,
   context: AssistantSecurityContext
 ): Promise<ResolvedFolderScope> {
-  if (/\b(vault\s+roots?|in\s+root|from\s+root|root\s+folder|root\s+documents?)\b/i.test(query)) {
-    return { folderId: null, scopeLabel: 'Vault Root', isScoped: true };
-  }
+  const root = rootLocation.exec(query);
+  if (root) return scopedQuery(query, root, null, 'Vault Root');
 
   if (/\bfolder\b/i.test(query)) {
     const folders = await prisma.folder.findMany({
       where: { organizationId: context.organizationId, deletedAt: null },
       select: { id: true, name: true },
     });
-    const lowered = query.toLowerCase();
-    const matched = folders.filter(folder => {
-      const name = folder.name.trim().toLowerCase();
-      if (!name) return false;
+    const matched = folders.flatMap(folder => {
+      const name = folder.name.trim();
+      if (!name) return [];
       const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp('(?<![\\p{L}\\p{N}_])' + escaped + '(?![\\p{L}\\p{N}_])', 'u').test(lowered);
+      const label = '["“‘\']?' + escaped + '["”’\']?';
+      const location = new RegExp(
+        '(?<![\\p{L}\\p{N}_])(?:(?:in|from|within|under)\\s+)?(?:(?:the|my)\\s+)?' +
+        '(?:' + label + '\\s+folder|folder(?:\\s+(?:named|called))?(?:\\s*:\\s*|\\s+)' + label + ')(?![\\p{L}\\p{N}_])',
+        'iu'
+      ).exec(query);
+      return location ? [{ folder, location }] : [];
     });
     if (matched.length !== 1) throw new Error('Folder scope is missing or ambiguous');
-    return { folderId: matched[0].id, scopeLabel: matched[0].name, isScoped: true };
+    const { folder, location } = matched[0];
+    return scopedQuery(query, location, folder.id, folder.name);
   }
 
-  return { folderId: undefined, scopeLabel: 'All Vault Documents', isScoped: false };
+  return { folderId: undefined, scopeLabel: 'All Vault Documents', isScoped: false, searchQuery: query };
 }
 
 function matchDateNearLabel(text: string, labelPattern: string): string | null {
@@ -562,212 +582,216 @@ export async function executeSearchRecords(
     doc && doc.organizationId === org && !doc.deletedAt && !['ARCHIVED', 'REJECTED'].includes(doc.workflowStatus)
       ? { id: doc.id, name: doc.name } : null;
 
+  // Run independent record queries concurrently so remote database latency does not stack.
+  const [subRows, billRows, warrantyRows, assetRows, reminderRows] = await Promise.all([
+    shouldQuery('subscription')
+      ? prisma.personalSubscription.findMany({
+          where: {
+            organizationId: org,
+            ...(q
+              ? {
+                  OR: [
+                    { name: { contains: q, mode: 'insensitive' } },
+                    { provider: { contains: q, mode: 'insensitive' } },
+                    { notes: { contains: q, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
+          take: validated.limit,
+          orderBy: { updatedAt: 'desc' },
+        })
+      : Promise.resolve([]),
+    shouldQuery('bill')
+      ? prisma.personalBill.findMany({
+          where: {
+            organizationId: org,
+            ...(q
+              ? {
+                  OR: [
+                    { provider: { contains: q, mode: 'insensitive' } },
+                    { notes: { contains: q, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
+          take: validated.limit,
+          orderBy: { dueDate: 'asc' },
+        })
+      : Promise.resolve([]),
+    shouldQuery('warranty')
+      ? prisma.personalWarranty.findMany({
+          where: {
+            organizationId: org,
+            ...(q
+              ? {
+                  OR: [
+                    { product: { contains: q, mode: 'insensitive' } },
+                    { manufacturer: { contains: q, mode: 'insensitive' } },
+                    { notes: { contains: q, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          include: { receiptDocument: { select: receiptFields } },
+          take: validated.limit,
+          orderBy: { expirationDate: 'asc' },
+        })
+      : Promise.resolve([]),
+    shouldQuery('asset')
+      ? prisma.lifeAsset.findMany({
+          where: {
+            organizationId: org,
+            ...(q
+              ? {
+                  OR: [
+                    { name: { contains: q, mode: 'insensitive' } },
+                    { description: { contains: q, mode: 'insensitive' } },
+                    { identifier: { contains: q, mode: 'insensitive' } },
+                    { notes: { contains: q, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          include: {
+            warranty: { select: { organizationId: true, id: true, expirationDate: true, warrantyDuration: true } },
+            receiptDocument: { select: receiptFields },
+          },
+          take: validated.limit,
+          orderBy: { createdAt: 'desc' },
+        })
+      : Promise.resolve([]),
+    shouldQuery('reminder') || shouldQuery('important_date')
+      ? prisma.lifeReminder.findMany({
+          where: {
+            organizationId: org,
+            AND: [actionableReminders(new Date())],
+            ...(q
+              ? {
+                  OR: [
+                    { title: { contains: q, mode: 'insensitive' } },
+                    { description: { contains: q, mode: 'insensitive' } },
+                  ],
+                }
+              : {}),
+          },
+          take: validated.limit,
+          orderBy: { dueDate: 'asc' },
+        })
+      : Promise.resolve([]),
+  ]);
+
   // 1. Subscriptions
-  if (shouldQuery('subscription')) {
-    const subs = await prisma.personalSubscription.findMany({
-      where: {
-        organizationId: org,
-        ...(q
-          ? {
-              OR: [
-                { name: { contains: q, mode: 'insensitive' } },
-                { provider: { contains: q, mode: 'insensitive' } },
-                { notes: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
+  for (const sub of subRows) {
+    results.push({
+      type: 'subscription',
+      id: sub.id,
+      title: sub.name,
+      subtitle: `${sub.provider} • ${formatRecordCurrency(sub.price, sub.currency)} / ${sub.billingFrequency.toLowerCase()}`,
+      details: {
+        provider: sub.provider,
+        price: sub.price,
+        currency: sub.currency,
+        billingFrequency: sub.billingFrequency,
+        nextPaymentDate: sub.nextPaymentDate?.toISOString() || null,
+        status: sub.status,
+        linkedDocuments: sub.documents.map(d => ({ id: d.id, name: d.name })),
       },
-      include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
-      take: validated.limit,
-      orderBy: { updatedAt: 'desc' },
+      url: `/records?tab=subscriptions&record=${encodeURIComponent(sub.id)}`,
     });
-    for (const sub of subs) {
-      results.push({
-        type: 'subscription',
-        id: sub.id,
-        title: sub.name,
-        subtitle: `${sub.provider} • ${formatRecordCurrency(sub.price, sub.currency)} / ${sub.billingFrequency.toLowerCase()}`,
-        details: {
-          provider: sub.provider,
-          price: sub.price,
-          currency: sub.currency,
-          billingFrequency: sub.billingFrequency,
-          nextPaymentDate: sub.nextPaymentDate?.toISOString() || null,
-          status: sub.status,
-          linkedDocuments: sub.documents.map(d => ({ id: d.id, name: d.name })),
-        },
-        url: `/records?tab=subscriptions&record=${encodeURIComponent(sub.id)}`,
-      });
-    }
   }
 
   // 2. Bills
-  if (shouldQuery('bill')) {
-    const bills = await prisma.personalBill.findMany({
-      where: {
-        organizationId: org,
-        ...(q
-          ? {
-              OR: [
-                { provider: { contains: q, mode: 'insensitive' } },
-                { notes: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
+  for (const bill of billRows) {
+    results.push({
+      type: 'bill',
+      id: bill.id,
+      title: `${bill.provider} Bill`,
+      subtitle: `${formatRecordCurrency(bill.amount, bill.currency)} • Due ${bill.dueDate.toLocaleDateString()}`,
+      details: {
+        provider: bill.provider,
+        amount: bill.amount,
+        currency: bill.currency,
+        dueDate: bill.dueDate.toISOString(),
+        paymentStatus: bill.paymentStatus,
+        billingFrequency: bill.billingFrequency,
+        paidAt: bill.paidAt?.toISOString() || null,
+        linkedDocuments: bill.documents.map(d => ({ id: d.id, name: d.name })),
       },
-      include: { documents: { where: { organizationId: org, ...activeEvidence }, select: { id: true, name: true } } },
-      take: validated.limit,
-      orderBy: { dueDate: 'asc' },
+      url: `/records?tab=bills&record=${encodeURIComponent(bill.id)}`,
     });
-    for (const bill of bills) {
-      results.push({
-        type: 'bill',
-        id: bill.id,
-        title: `${bill.provider} Bill`,
-        subtitle: `${formatRecordCurrency(bill.amount, bill.currency)} • Due ${bill.dueDate.toLocaleDateString()}`,
-        details: {
-          provider: bill.provider,
-          amount: bill.amount,
-          currency: bill.currency,
-          dueDate: bill.dueDate.toISOString(),
-          paymentStatus: bill.paymentStatus,
-          billingFrequency: bill.billingFrequency,
-          paidAt: bill.paidAt?.toISOString() || null,
-          linkedDocuments: bill.documents.map(d => ({ id: d.id, name: d.name })),
-        },
-        url: `/records?tab=bills&record=${encodeURIComponent(bill.id)}`,
-      });
-    }
   }
 
   // 3. Warranties
-  if (shouldQuery('warranty')) {
-    const warranties = await prisma.personalWarranty.findMany({
-      where: {
-        organizationId: org,
-        ...(q
-          ? {
-              OR: [
-                { product: { contains: q, mode: 'insensitive' } },
-                { manufacturer: { contains: q, mode: 'insensitive' } },
-                { notes: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
+  for (const w of warrantyRows) {
+    results.push({
+      type: 'warranty',
+      id: w.id,
+      title: `${w.product} Warranty`,
+      subtitle: `${w.manufacturer || 'Manufacturer'} • ${
+        w.expirationDate
+          ? `Expires ${w.expirationDate.toLocaleDateString()}`
+          : w.warrantyDuration || 'Active'
+      }`,
+      details: {
+        product: w.product,
+        manufacturer: w.manufacturer,
+        purchaseDate: w.purchaseDate?.toISOString() || null,
+        warrantyDuration: w.warrantyDuration,
+        expirationDate: w.expirationDate?.toISOString() || null,
+        receiptDocument: visibleReceipt(w.receiptDocument),
       },
-      include: { receiptDocument: { select: receiptFields } },
-      take: validated.limit,
-      orderBy: { expirationDate: 'asc' },
+      url: `/records?tab=warranties&record=${encodeURIComponent(w.id)}`,
     });
-    for (const w of warranties) {
-      results.push({
-        type: 'warranty',
-        id: w.id,
-        title: `${w.product} Warranty`,
-        subtitle: `${w.manufacturer || 'Manufacturer'} • ${
-          w.expirationDate
-            ? `Expires ${w.expirationDate.toLocaleDateString()}`
-            : w.warrantyDuration || 'Active'
-        }`,
-        details: {
-          product: w.product,
-          manufacturer: w.manufacturer,
-          purchaseDate: w.purchaseDate?.toISOString() || null,
-          warrantyDuration: w.warrantyDuration,
-          expirationDate: w.expirationDate?.toISOString() || null,
-          receiptDocument: visibleReceipt(w.receiptDocument),
-        },
-        url: `/records?tab=warranties&record=${encodeURIComponent(w.id)}`,
-      });
-    }
   }
 
   // 4. Assets
-  if (shouldQuery('asset')) {
-    const assets = await prisma.lifeAsset.findMany({
-      where: {
-        organizationId: org,
-        ...(q
+  for (const a of assetRows) {
+    results.push({
+      type: 'asset',
+      id: a.id,
+      title: a.name,
+      subtitle: `${a.category} • ${
+        a.purchasePrice != null ? formatRecordCurrency(a.purchasePrice, a.currency) : 'Tracked Asset'
+      }`,
+      details: {
+        name: a.name,
+        category: a.category,
+        identifier: a.identifier,
+        purchaseDate: a.purchaseDate?.toISOString() || null,
+        purchasePrice: a.purchasePrice,
+        warranty: a.warranty?.organizationId === org
           ? {
-              OR: [
-                { name: { contains: q, mode: 'insensitive' } },
-                { description: { contains: q, mode: 'insensitive' } },
-                { identifier: { contains: q, mode: 'insensitive' } },
-                { notes: { contains: q, mode: 'insensitive' } },
-              ],
+              id: a.warranty.id,
+              expirationDate: a.warranty.expirationDate?.toISOString() || null,
+              duration: a.warranty.warrantyDuration,
             }
-          : {}),
+          : null,
+        receiptDocument: visibleReceipt(a.receiptDocument),
       },
-      include: {
-        warranty: { select: { organizationId: true, id: true, expirationDate: true, warrantyDuration: true } },
-        receiptDocument: { select: receiptFields },
-      },
-      take: validated.limit,
-      orderBy: { createdAt: 'desc' },
+      url: `/records?tab=assets&record=${encodeURIComponent(a.id)}`,
     });
-    for (const a of assets) {
-      results.push({
-        type: 'asset',
-        id: a.id,
-        title: a.name,
-        subtitle: `${a.category} • ${
-          a.purchasePrice != null ? formatRecordCurrency(a.purchasePrice, a.currency) : 'Tracked Asset'
-        }`,
-        details: {
-          name: a.name,
-          category: a.category,
-          identifier: a.identifier,
-          purchaseDate: a.purchaseDate?.toISOString() || null,
-          purchasePrice: a.purchasePrice,
-          warranty: a.warranty?.organizationId === org
-            ? {
-                id: a.warranty.id,
-                expirationDate: a.warranty.expirationDate?.toISOString() || null,
-                duration: a.warranty.warrantyDuration,
-              }
-            : null,
-          receiptDocument: visibleReceipt(a.receiptDocument),
-        },
-        url: `/records?tab=assets&record=${encodeURIComponent(a.id)}`,
-      });
-    }
   }
 
   // 5. Reminders & Important Dates
-  if (shouldQuery('reminder') || shouldQuery('important_date')) {
-    const reminders = await prisma.lifeReminder.findMany({
-      where: {
-        organizationId: org,
-        AND: [actionableReminders(new Date())],
-        ...(q
-          ? {
-              OR: [
-                { title: { contains: q, mode: 'insensitive' } },
-                { description: { contains: q, mode: 'insensitive' } },
-              ],
-            }
-          : {}),
-      },
-      take: validated.limit,
-      orderBy: { dueDate: 'asc' },
-    });
-    for (const r of reminders) {
-      results.push({
-        type: 'reminder',
-        id: r.id,
+  for (const r of reminderRows) {
+    results.push({
+      type: 'reminder',
+      id: r.id,
+      title: r.title,
+      subtitle: `${r.category} • Due ${deadlineLabel(r.dueDate, context.timeZone).toISOString().slice(0, 10)}`,
+      details: {
         title: r.title,
-        subtitle: `${r.category} • Due ${deadlineLabel(r.dueDate, context.timeZone).toISOString().slice(0, 10)}`,
-        details: {
-          title: r.title,
-          category: r.category,
-          dueDate: r.dueDate.toISOString(),
-          status: r.status,
-          priority: r.priority,
-          reminderDate: r.reminderDate?.toISOString() || null,
-        },
-        url: `/reminders?id=${r.id}`,
-      });
-    }
+        category: r.category,
+        dueDate: r.dueDate.toISOString(),
+        status: r.status,
+        priority: r.priority,
+        reminderDate: r.reminderDate?.toISOString() || null,
+      },
+      url: `/reminders?id=${r.id}`,
+    });
   }
 
   const citations: RecordCitation[] = results.map(r => ({
