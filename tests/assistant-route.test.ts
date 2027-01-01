@@ -138,6 +138,52 @@ test('aborted requests do not create history or charge usage', async () => {
   expect(mockTrack).not.toHaveBeenCalled();
 });
 
+describe('assistant request deadline', () => {
+  beforeEach(() => {
+    jest.useFakeTimers();
+    // Native AbortSignal.timeout uses the runtime clock outside Jest timers.
+    jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('Deadline exceeded', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
+
+  test('a 21-second lookup survives the previous cutoff and saves one verified reply', async () => {
+    mockLexical.mockImplementationOnce(() => new Promise(resolve =>
+      setTimeout(() => resolve([{ id: doc.id }]), 21_000)));
+    const pending = post();
+    await jest.advanceTimersByTimeAsync(21_000);
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      saved: true, citations: [{ documentId: doc.id, snippet: doc.extractedText }],
+    });
+    expect(mockTrack).toHaveBeenCalledTimes(1);
+    expect(mockCreate).toHaveBeenCalledTimes(1);
+  });
+
+  test('a stalled lookup still times out before the host limit without a write', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    mockLexical.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = post();
+    await jest.advanceTimersByTimeAsync(45_000);
+    const response = await pending;
+    expect(response.status).toBe(504);
+    expect(await response.json()).toMatchObject({ success: false, error: expect.stringContaining('timed out') });
+    expect(warn).toHaveBeenCalledWith('assistant.interrupted', expect.objectContaining({
+      requestId: response.headers.get('x-request-id'), timedOut: true, clientAborted: false, stage: 'orchestrator',
+    }));
+    expect(mockTrack).not.toHaveBeenCalled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+});
+
 test('a missing or inaccessible conversation stops before retrieval or billing', async () => {
   mockHistory.mockResolvedValue(null);
   expect((await post({ ...query, conversationId: 'missing' })).status).toBe(404);

@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/db';
 import { LifeAssistantOrchestrator } from '@/lib/ai/assistant/orchestrator';
+import { resolveRequestedFolderScope } from '@/lib/ai/assistant/tools';
 import { confirmAssistantWrite, prepareAssistantWrite } from '@/lib/ai/assistant/write-intents';
 
 jest.mock('@/lib/db', () => {
@@ -60,6 +61,60 @@ describe('Vault Root deadline discovery & batch reminder workflows', () => {
   afterEach(() => {
     if (origGoogleKey !== undefined) process.env.GOOGLE_GENERATIVE_AI_API_KEY = origGoogleKey;
     if (origGeminiKey !== undefined) process.env.GEMINI_API_KEY = origGeminiKey;
+  });
+
+  test.each([
+    ['Find my insurance policy in Vault Root', null],
+    ['Find my insurance policy in the root folder', null],
+    ['From the root vault, find my insurance policy', null],
+    ['Find my insurance policy in the Finance folder', 'finance'],
+    ['Find my insurance policy in folder "Finance"', 'finance'],
+    ['Find my insurance policy in the Tax (2025) folder', 'tax'],
+  ])('finds a passage in 1.pdf without requiring location words for "%s"', async (content, folderId) => {
+    (prisma.folder.findMany as jest.Mock).mockResolvedValue([
+      { id: 'finance', name: 'Finance' }, { id: 'tax', name: 'Tax (2025)' },
+    ]);
+    const doc = { id: 'one', name: '1.pdf', folderId, extractedText: 'Home insurance policy. Annual premium USD 840.' };
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([doc]);
+    const result = await LifeAssistantOrchestrator.process({ context: CTX, messages: [{ role: 'user', content }] });
+    expect(result.citations).toEqual([expect.objectContaining({ documentName: '1.pdf', snippet: doc.extractedText })]);
+    expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ organizationId: CTX.organizationId, folderId }),
+    }));
+  });
+
+  test('preserves genuine search terms, including words repeated in the location', async () => {
+    (prisma.folder.findMany as jest.Mock).mockResolvedValue([{ id: 'i', name: 'Insurance' }]);
+    expect(await resolveRequestedFolderScope('Find insurance in the Insurance folder', CTX))
+      .toMatchObject({ folderId: 'i', searchQuery: 'Find insurance' });
+    expect(await resolveRequestedFolderScope('Find root canal in Vault Root', CTX))
+      .toMatchObject({ folderId: null, searchQuery: 'Find root canal' });
+    expect(await resolveRequestedFolderScope('Find root canal', CTX))
+      .toMatchObject({ isScoped: false, searchQuery: 'Find root canal' });
+  });
+
+  test('inherits a folder filter without carrying its name into follow-up evidence', async () => {
+    (prisma.folder.findMany as jest.Mock).mockResolvedValue([{ id: 'f', name: 'Finance' }]);
+    (prisma.document.findMany as jest.Mock).mockResolvedValue([
+      { id: 'one', name: '1.pdf', extractedText: 'Home insurance premium USD 840.' },
+    ]);
+    const result = await LifeAssistantOrchestrator.process({ context: CTX, messages: [
+      { role: 'user', content: 'Find insurance in the Finance folder' },
+      { role: 'user', content: 'What about premium?' },
+    ] });
+    expect(result.citations).toEqual([expect.objectContaining({ documentName: '1.pdf' })]);
+    expect(prisma.document.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ folderId: 'f' }),
+    }));
+  });
+
+  test('an unresolved scope never falls back to a workspace search', async () => {
+    (prisma.folder.findMany as jest.Mock).mockResolvedValue([{ id: 'i', name: 'Insurance' }]);
+    const result = await LifeAssistantOrchestrator.process({ context: CTX, messages: [
+      { role: 'user', content: 'Find insurance in the Missing folder' },
+    ] });
+    expect(result.modelUsed).toBe('folder-clarification');
+    expect(prisma.document.findMany).not.toHaveBeenCalled();
   });
 
   test('filters Vault Root (folderId: null) and stages a batch reminder approval from random filenames', async () => {
