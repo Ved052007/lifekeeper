@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 // Offline experimental control. Deterministic random projection of token counts,
-// with the same small alias dictionary as phase-four-evaluate.mjs. No learned weights.
+// with the same small alias dictionary as evaluate-retrieval.mjs. No learned weights.
 const concepts = [
   ['premium', 'price', 'cost'],
   ['deductible', 'excess'],

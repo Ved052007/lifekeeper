@@ -1,6 +1,6 @@
 # Lifekeeper Deployment & Operations Guide
 
-**Release blocked at Checkpoint 9.** See the [Phase 12 audit](engineering/FINAL_AUDIT.md). Keep development, acceptance and live projects separate. Use disposable data and mock credentials for local checks. The checked-out localhost and preview configurations can reach live Supabase.
+**Production deployment is blocked pending [staging verification](testing/verification.md#staging-checklist).** Keep development, staging and production projects separate. Use disposable data and mock credentials for local checks. Confirm all service targets before starting.
 
 Before release, verify the deployed Clerk membership and revocation lifecycle, private storage and signed URL expiry, tenant-scoped vector cleanup, worker retry and cancellation, receipt of notifications, Stripe reconciliation and restore on a separately authorized staging project. Confirm alert routing and provider budgets. Preserve the previous build and a tested backup. Stop rollout on schema drift, unauthorized access, duplicate delivery or loss of source evidence. Exercise rollback on staging before the maintenance window.
 
@@ -141,7 +141,7 @@ Before applying the lexical migration, compare migration history and index defin
 If hosting the standalone Next.js output, copy the build's `.next/static` and `public` directories into the corresponding locations under the emitted server directory, or serve them through the deployment platform. Start the emitted `server.js` with the intended runtime environment behind the hosting platform's HTTPS ingress.
 
 ### Pre-Launch Security Checklist
-- [ ] Review the current npm advisories before rollout. The isolated production dependency audit after the parse5 update reported zero critical, zero high, 18 moderate and 3 low findings. [Audit record](engineering/FINAL_AUDIT.md).
+- [ ] Review the current npm advisories before rollout. The isolated production dependency audit after the parse5 update reported zero critical, zero high, 18 moderate and 3 low findings. [Known risks](testing/verification.md#known-risks-and-fixes).
 - [x] Committed baseline Prisma SQL migration plus RLS & `pg_trgm` trigram search index migration under `prisma/migrations/`, verified via `npm run test:migrations`.
 - [x] Implemented 3-tier distributed rate limiting in `src/lib/rate-limit.ts` (Upstash Redis `INCR`/`EXPIRE` -> atomic PostgreSQL `rate_limit_counters` UPSERT -> bounded in-memory fallback).
 - [x] Persisted extended personal profile fields (`fullName`, `phone`, `emergencyContact`, `timezone`) server-side via authenticated `GET`/`PUT /api/v1/profile/personal` backed by `life_profiles`.

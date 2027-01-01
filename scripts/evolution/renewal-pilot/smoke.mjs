@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import parsePdf from 'pdf-parse/lib/pdf-parse.js';
-import { fixtureEnvironment, launch, stop, until } from '../phase-zero-local.mjs';
+import { fixtureEnvironment, launch, stop, until } from '../local-fixtures.mjs';
 import { createPilot } from './server.mjs';
 import { packets, renewalReview } from './fixtures.mjs';
 import { assignments, scorePilot, timeLimitSeconds } from './score.mjs';

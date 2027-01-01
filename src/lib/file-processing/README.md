@@ -4,4 +4,4 @@ The server routes and Inbox worker use `fileProcessor.processFileWithFallback` f
 
 The server handles text and structured text, PDF, DOCX, supported spreadsheet bytes and images. Docling is enabled through the server configuration. The main parser uses pdf-parse for PDF text, Tesseract for supported images, Mammoth for Word and ExcelJS for spreadsheets. Original files stay in the document storage path.
 
-Run the source suite with `npm test -- --runInBand src/lib/file-processing`. The integration and browser workflows remain documented in `docs/evolution/PHASE_ZERO.md`. Older standalone adapter commands were retired in Phase 2.
+Run the source suite with `npm test -- --runInBand src/lib/file-processing`. See the [browser integration guide](../../../docs/testing/browser.md) for the upload and extraction workflow.

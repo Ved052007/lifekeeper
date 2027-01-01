@@ -2,8 +2,8 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { localDatabase, seedDatabase } from '../evolution/phase-zero-db.mjs';
-import { fixtureEnvironment } from '../evolution/phase-zero-local.mjs';
+import { localDatabase, seedDatabase } from '../evolution/fixture-database.mjs';
+import { fixtureEnvironment } from '../evolution/local-fixtures.mjs';
 
 const local = fixtureEnvironment({
   NODE_ENV: 'test', PHASE0_PGLITE_SOCKET: process.env.PHASE0_PGLITE_SOCKET,

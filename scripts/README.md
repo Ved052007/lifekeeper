@@ -1,6 +1,6 @@
-# Deployment Scripts
+# Project scripts
 
-This directory contains scripts to help you deploy Lifekeeper to various platforms.
+See the [browser integration guide](../docs/testing/browser.md) for isolated workflow tests and the [retrieval evaluation](../docs/testing/retrieval.md) for ranking benchmarks. The instructions below cover Vercel environment setup.
 
 ## Available Scripts
 
@@ -187,5 +187,5 @@ Or use the Vercel dashboard: https://vercel.com/dashboard
 ## Need Help?
 
 - 📖 [Vercel Environment Variables Documentation](https://vercel.com/docs/concepts/projects/environment-variables)
-- 💬 [Open an issue](../../issues) if you encounter problems
+- 💬 [Open an issue](https://github.com/Ved052007/lifekeeper/issues) if you encounter problems
 - 🔧 Check the [main README](../README.md) for project setup instructions

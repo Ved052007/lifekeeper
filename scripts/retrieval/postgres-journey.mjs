@@ -8,8 +8,8 @@ import { PrismaClient } from "@prisma/client";
 import {
   fixtureEnvironment,
   localPort,
-} from "../evolution/phase-zero-local.mjs";
-import { seedDatabase } from "../evolution/phase-zero-db.mjs";
+} from "../evolution/local-fixtures.mjs";
+import { seedDatabase } from "../evolution/fixture-database.mjs";
 
 // Optional test-only dependencies. Never accept a database connection string here.
 const tools = path.resolve(".cache/ck3tools");
